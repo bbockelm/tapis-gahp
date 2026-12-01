@@ -1,0 +1,8 @@
+universe = grid
+grid_resource = batch tapis
+executable = /bin/sh
+transfer_executable = false
+arguments = "-c 'sleep 15; echo survived'"
+output = restart.out
+log = restart.log
+queue

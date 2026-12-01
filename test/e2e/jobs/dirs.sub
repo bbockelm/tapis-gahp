@@ -1,0 +1,9 @@
+universe = grid
+grid_resource = batch tapis
+executable = dirs.sh
+output = dirs.out
+error = dirs.err
+log = dirs.log
+transfer_input_files = data/
+transfer_output_files = outdir
+queue

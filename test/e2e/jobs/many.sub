@@ -1,0 +1,8 @@
+universe = grid
+grid_resource = batch tapis
+executable = /bin/echo
+transfer_executable = false
+arguments = job $(Process)
+output = many.$(Process).out
+log = many.log
+queue 20

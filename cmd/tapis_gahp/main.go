@@ -1,0 +1,270 @@
+// Command tapis_gahp is a batch GAHP that runs HTCondor jobs through Tapis.
+// It speaks the blahp's protocol on stdin/stdout, so HTCondor uses it with
+// no code changes:
+//
+//	# condor_config
+//	TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
+//	TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
+//	TAPIS_GAHP_EXEC_SYSTEM = frontera
+//	TAPIS_GAHP_APP_ID = htcondor-runner
+//	TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json  # from tapis-token login
+//	# or, to keep each user's credential in the credd rather than in a file:
+//	TAPIS_GAHP_USE_CREDD = true                                     # from tapis-token login --credd
+//
+//	# submit file
+//	universe = grid
+//	grid_resource = batch tapis
+//
+// Each setting is read, in order of precedence, from a command-line flag,
+// an environment variable of the same name, or the HTCondor configuration.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/bbockelm/golang-gahp/blah"
+	"github.com/bbockelm/golang-gahp/server"
+	"github.com/htcondor/golang-htcondor/config"
+
+	"github.com/bbockelm/tapis-gahp/backend"
+	"github.com/bbockelm/tapis-gahp/tapis"
+	"github.com/bbockelm/tapis-gahp/tapiscred"
+	"github.com/bbockelm/tapis-gahp/tapiscred/credd"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+// settings resolves a knob from flags, the environment, then HTCondor config.
+type settings struct {
+	flags  map[string]*string
+	condor *config.Config
+}
+
+func (s *settings) get(name string) string {
+	if p, ok := s.flags[name]; ok && *p != "" {
+		return *p
+	}
+	if v, ok := os.LookupEnv(name); ok {
+		return v
+	}
+	if s.condor != nil {
+		if v, ok := s.condor.Get(name); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func (s *settings) boolean(name string, def bool) bool {
+	v := strings.ToLower(strings.TrimSpace(s.get(name)))
+	switch v {
+	case "true", "yes", "1", "on":
+		return true
+	case "false", "no", "0", "off":
+		return false
+	}
+	return def
+}
+
+func (s *settings) integer(name string, def int) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(s.get(name))); err == nil {
+		return n
+	}
+	return def
+}
+
+var knobs = []struct{ name, help string }{
+	{"TAPIS_GAHP_BASE_URL", "Tapis tenant URL, e.g. https://tacc.tapis.io"},
+	{"TAPIS_GAHP_CREDENTIAL_FILE", "tapis-token credential bundle; the GAHP refreshes it"},
+	{"TAPIS_GAHP_TOKEN_FILE", "file holding a Tapis JWT; re-read when it changes"},
+	{"TAPIS_GAHP_USE_CREDD", "read each user's credential from the HTCondor credd (stored there by tapis-token login --credd); the GAHP refreshes it in place"},
+	{"TAPIS_GAHP_CREDD_SERVICE", "credd service name of the credential (default " + credd.DefaultService + ")"},
+	{"TAPIS_GAHP_USERNAME", "Tapis username, for the password grant"},
+	{"TAPIS_GAHP_PASSWORD_FILE", "file holding the Tapis password"},
+	{"TAPIS_GAHP_EXEC_SYSTEM", "default Tapis execution system"},
+	{"TAPIS_GAHP_APP_ID", "Tapis app that runs the job wrapper"},
+	{"TAPIS_GAHP_APP_VERSION", "version of TAPIS_GAHP_APP_ID (default: latest)"},
+	{"TAPIS_GAHP_STAGING_DIR", "job directories on the exec system, relative to its rootDir (default htcondor-jobs)"},
+	{"TAPIS_GAHP_STATE_DIR", "local record of delivered jobs (default ~/.tapis_gahp)"},
+	{"TAPIS_GAHP_CLEANUP", "delete remote job directories after outputs arrive (default true)"},
+	{"TAPIS_GAHP_MAX_TRANSFERS", "concurrent file transfers (default 8)"},
+	{"TAPIS_GAHP_SUBMIT_TIMEOUT", "seconds a submit, stage-in included, may take; keep below GRIDMANAGER_GAHP_CALL_TIMEOUT (default 240)"},
+	{"TAPIS_GAHP_LOG", "log file (default: stderr, which the gridmanager logs)"},
+	{"TAPIS_GAHP_DEBUG", "log at debug level"},
+}
+
+func main() {
+	if err := run(); err != nil && !errors.Is(err, server.ErrQuit) && !errors.Is(err, io.EOF) {
+		fmt.Fprintln(os.Stderr, "tapis_gahp:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	s := &settings{flags: map[string]*string{}}
+	fs := flag.NewFlagSet("tapis_gahp", flag.ContinueOnError)
+	for _, k := range knobs {
+		flagName := strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(k.name, "TAPIS_GAHP_"), "_", "-"))
+		s.flags[k.name] = fs.String(flagName, "", k.help+" ("+k.name+")")
+	}
+	noCondor := fs.Bool("no-condor-config", false, "do not read the HTCondor configuration")
+	showVersion := fs.Bool("version", false, "print the version and exit")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		return err
+	}
+	if *showVersion {
+		fmt.Println("tapis_gahp", version)
+		return nil
+	}
+	if !*noCondor {
+		if cfg, err := config.NewWithOptions(config.ConfigOptions{Subsystem: "TAPIS_GAHP"}); err == nil {
+			s.condor = cfg
+		} else {
+			// A GAHP must start even without condor_config, e.g. in tests.
+			fmt.Fprintln(os.Stderr, "tapis_gahp: reading HTCondor configuration:", err)
+		}
+	}
+
+	log, closeLog, err := newLogger(s)
+	if err != nil {
+		return err
+	}
+	defer closeLog()
+
+	// The GAHP-wide credential is optional: jobs may each bring their own
+	// with +remote_TapisTokenFile.
+	baseURL := s.get("TAPIS_GAHP_BASE_URL")
+	var tokens tapis.TokenSource
+	credFile := s.get("TAPIS_GAHP_CREDENTIAL_FILE")
+	if credFile == "" {
+		credFile = s.get("TAPIS_GAHP_TOKEN_FILE")
+	}
+	useCredd := s.boolean("TAPIS_GAHP_USE_CREDD", false)
+	if useCredd && (credFile != "" || s.get("TAPIS_GAHP_USERNAME") != "") {
+		return errors.New("TAPIS_GAHP_USE_CREDD cannot be combined with TAPIS_GAHP_CREDENTIAL_FILE, TAPIS_GAHP_TOKEN_FILE or TAPIS_GAHP_USERNAME")
+	}
+	switch {
+	case useCredd:
+		// The GAHP runs as the job owner, so the credd hands it that
+		// user's credential and no one else's.
+		if s.condor == nil {
+			return errors.New("TAPIS_GAHP_USE_CREDD needs the HTCondor configuration to find the credd")
+		}
+		if baseURL == "" {
+			return errors.New("TAPIS_GAHP_USE_CREDD needs TAPIS_GAHP_BASE_URL")
+		}
+		st := &credd.Store{Service: s.get("TAPIS_GAHP_CREDD_SERVICE"), Config: s.condor}
+		tokens = &tapiscred.Source{Store: st, BaseURL: baseURL}
+		log.Info("using the Tapis credential in " + st.String())
+	case credFile != "":
+		src, bundleURL, err := tapiscred.SourceForFile(expandHome(credFile))
+		if err != nil {
+			return fmt.Errorf("Tapis credential: %w", err)
+		}
+		tokens = src
+		if baseURL == "" {
+			baseURL = bundleURL
+		}
+	case s.get("TAPIS_GAHP_USERNAME") != "":
+		pw, err := os.ReadFile(expandHome(s.get("TAPIS_GAHP_PASSWORD_FILE")))
+		if err != nil {
+			return fmt.Errorf("TAPIS_GAHP_PASSWORD_FILE: %w", err)
+		}
+		tokens = &tapis.PasswordTokenSource{
+			Client:   tapis.New(baseURL, nil),
+			Username: s.get("TAPIS_GAHP_USERNAME"),
+			Password: strings.TrimSpace(string(pw)),
+		}
+	default:
+		log.Info("no GAHP-wide Tapis credential; jobs must set +remote_TapisTokenFile")
+	}
+	if baseURL == "" {
+		return errors.New("TAPIS_GAHP_BASE_URL is not set")
+	}
+	client := tapis.New(baseURL, tokens)
+
+	stateDir := s.get("TAPIS_GAHP_STATE_DIR")
+	if stateDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			stateDir = filepath.Join(home, ".tapis_gahp")
+		}
+	}
+	be := backend.New(client, backend.Config{
+		ExecSystemID:        s.get("TAPIS_GAHP_EXEC_SYSTEM"),
+		AppID:               s.get("TAPIS_GAHP_APP_ID"),
+		AppVersion:          s.get("TAPIS_GAHP_APP_VERSION"),
+		StagingDir:          s.get("TAPIS_GAHP_STAGING_DIR"),
+		StateDir:            expandHome(stateDir),
+		Cleanup:             s.boolean("TAPIS_GAHP_CLEANUP", true),
+		MaxTransfers:        s.integer("TAPIS_GAHP_MAX_TRANSFERS", 8),
+		NoDefaultCredential: tokens == nil,
+		FileMode:            0o666 &^ currentUmask(),
+		SubmitTimeout:       time.Duration(s.integer("TAPIS_GAHP_SUBMIT_TIMEOUT", 240)) * time.Second,
+		Logger:              log,
+	})
+	defer be.Close()
+	be.PruneState(30 * 24 * time.Hour)
+
+	srv := blah.NewServer(be, blah.Options{Logger: log})
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	log.Info("tapis_gahp starting", "version", version, "base_url", baseURL, "pid", os.Getpid())
+	err = srv.Serve(ctx, os.Stdin, os.Stdout)
+	log.Info("tapis_gahp exiting", "reason", err)
+	return err
+}
+
+// currentUmask reads the process umask. Umask can only be read by setting
+// it, so this runs once at startup, before any other goroutine creates files.
+func currentUmask() os.FileMode {
+	old := syscall.Umask(0o022)
+	syscall.Umask(old)
+	return os.FileMode(old)
+}
+
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[1:])
+		}
+	}
+	return p
+}
+
+func newLogger(s *settings) (*slog.Logger, func(), error) {
+	level := slog.LevelInfo
+	if s.boolean("TAPIS_GAHP_DEBUG", false) {
+		level = slog.LevelDebug
+	}
+	var w io.Writer = os.Stderr
+	closer := func() {}
+	if p := s.get("TAPIS_GAHP_LOG"); p != "" {
+		f, err := os.OpenFile(expandHome(p), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, nil, fmt.Errorf("TAPIS_GAHP_LOG: %w", err)
+		}
+		w = f
+		closer = func() { f.Close() }
+	} else if level == slog.LevelInfo {
+		// The gridmanager copies every stderr line into its log; keep
+		// that to warnings unless asked.
+		level = slog.LevelWarn
+	}
+	// Libraries (the credd client's CEDAR stack) log through the default
+	// logger; send them to the same place, warnings only.
+	slog.SetDefault(slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})), closer, nil
+}

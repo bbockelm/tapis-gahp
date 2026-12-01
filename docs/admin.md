@@ -1,0 +1,243 @@
+# Administering tapis_gahp
+
+`tapis_gahp` lets an HTCondor access point (AP) send grid-universe jobs to
+HPC systems through a [Tapis v3](https://tapis.readthedocs.io) tenant. It
+speaks the blahp's GAHP protocol, so HTCondor needs configuration only, not
+patches. This guide covers installing it, choosing how users' Tapis
+credentials are kept, and running it.
+
+## How it fits together
+
+```
+condor_submit -> schedd -> condor_gridmanager (one per user)
+                              |  BLAH_JOB_SUBMIT / STATUS / CANCEL
+                              v
+                          tapis_gahp (runs as the job owner)
+                              |  HTTPS, X-Tapis-Token
+                              v
+                     Tapis: Files, Jobs, Systems, Apps
+                              |
+                              v
+                  Slurm on the execution system
+```
+
+- Jobs use `grid_resource = batch tapis`. The gridmanager starts
+  `$(TAPIS_GAHP)` for them; other `batch` jobs keep using the blahp.
+- `tapis_gahp` uploads the job's inputs and a small wrapper script to a job
+  directory on the execution system, submits a Tapis job running the
+  `htcondor-runner` app, polls it, and downloads the outputs into the job's
+  `Iwd` before reporting it complete. The access point is the only place
+  files move to and from.
+- One GAHP runs per user per schedd, as that user.
+
+## Requirements
+
+- HTCondor on the AP. Tested with 25.x and 26.x; no changes to HTCondor.
+- For credd-kept credentials: a `condor_credd` on the AP with
+  `SEC_CREDENTIAL_DIRECTORY_OAUTH` set.
+- A Tapis tenant, and for each user:
+  - a Tapis execution system with `canRunBatch: true`, `batchScheduler:
+    SLURM`, a `ZIP` job runtime, and the user's login registered (at TACC,
+    TMS keys);
+  - the `htcondor-runner` app, registered once per tenant or per user
+    (`deploy/app/register.py`), visible to the user.
+
+## Install
+
+```
+make build          # bin/tapis_gahp, bin/tapis-token
+install -m 0755 bin/tapis_gahp  /usr/libexec/condor/tapis_gahp
+install -m 0755 bin/tapis-token /usr/bin/tapis-token
+```
+
+Build the app archive and register it with an access token (see
+[tacc.md](tacc.md) for getting one):
+
+```
+make app
+deploy/app/register.py --base-url https://tacc.tapis.io --token-file ~/.tapis/token \
+  --exec-system <system> --app-archive bin/htcondor-runner-1.0.tgz
+```
+
+## Configure HTCondor
+
+```
+# /etc/condor/config.d/50-tapis.conf
+TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
+TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
+TAPIS_GAHP_EXEC_SYSTEM = <default execution system>
+TAPIS_GAHP_APP_ID = htcondor-runner
+TAPIS_GAHP_APP_VERSION = 1.0
+TAPIS_GAHP_STAGING_DIR = htcondor-jobs      # relative to the system's rootDir
+
+# Credentials: pick one mode, below.
+TAPIS_GAHP_USE_CREDD = true
+```
+
+`condor_reconfig` is enough; running GAHPs pick up changes when the
+gridmanager restarts them.
+
+A minimal submit file:
+
+```
+universe = grid
+grid_resource = batch tapis
+executable = job.sh
+transfer_input_files = data.csv
+transfer_output_files = results
+output = job.out
+error = job.err
+log = job.log
+batch_project = <allocation>     # sbatch --account
+batch_queue = normal             # a logical queue of the Tapis system
+batch_runtime = 3600             # seconds; becomes maxMinutes
+queue
+```
+
+Per-job overrides: `+remote_TapisExecSystemId`, `+remote_TapisAppId`,
+`+remote_TapisAppVersion`, `+remote_TapisTokenFile`.
+
+### Settings
+
+Each setting is read from the HTCondor configuration (subsystem
+`TAPIS_GAHP`), or from an environment variable or `tapis_gahp` flag of the
+same name.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `TAPIS_GAHP_BASE_URL` | | Tenant URL |
+| `TAPIS_GAHP_USE_CREDD` | false | Read each user's credential from the credd |
+| `TAPIS_GAHP_CREDD_SERVICE` | `tapisgahp` | credd service name of the credential |
+| `TAPIS_GAHP_CREDENTIAL_FILE` | | A `tapis-token` credential file; the GAHP refreshes it |
+| `TAPIS_GAHP_TOKEN_FILE` | | A file holding an access token, re-read when it changes |
+| `TAPIS_GAHP_USERNAME`, `TAPIS_GAHP_PASSWORD_FILE` | | Password grant, for service accounts only |
+| `TAPIS_GAHP_EXEC_SYSTEM` | | Default execution system |
+| `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | | The runner app; version defaults to the latest |
+| `TAPIS_GAHP_STAGING_DIR` | `htcondor-jobs` | Job directories, relative to the system's `rootDir` |
+| `TAPIS_GAHP_STATE_DIR` | `~/.tapis_gahp` | Per-user cache of finished jobs |
+| `TAPIS_GAHP_CLEANUP` | true | Delete a job's remote directory after its outputs arrive |
+| `TAPIS_GAHP_MAX_TRANSFERS` | 8 | Concurrent file transfers per GAHP |
+| `TAPIS_GAHP_SUBMIT_TIMEOUT` | 240 | Seconds a submit, uploads included, may take. Keep it below `GRIDMANAGER_GAHP_CALL_TIMEOUT` (300). |
+| `TAPIS_GAHP_LOG` | | Log file. Without one, warnings go to the gridmanager log. |
+| `TAPIS_GAHP_DEBUG` | false | Debug logging |
+
+## Credentials
+
+A Tapis access token carries the user's whole Tapis identity; it has no
+scopes. It lasts a few hours. Long-running use needs a refresh token, which
+lasts much longer and must be guarded like a password. Users obtain one with
+`tapis-token`, which never asks for their password: it uses the tenant's own
+login pages.
+
+Once per user:
+
+```
+tapis-token create-client --base-url https://tacc.tapis.io
+```
+
+This asks for an access token copied from the tenant's token page
+(`<base-url>/v3/oauth2/webapp`) and saves an OAuth client to
+`~/.tapis/client.json`.
+
+### credd mode (recommended)
+
+```
+TAPIS_GAHP_USE_CREDD = true
+```
+
+Each user stores a credential once:
+
+```
+tapis-token login --credd     # approve the login in a browser
+tapis-token show --credd
+```
+
+The credd keeps it as `$(SEC_CREDENTIAL_DIRECTORY_OAUTH)/<user>/tapisgahp.use`,
+owned by root, mode 0600. Nothing is left in the user's home directory. The
+GAHP fetches the user's credential from the credd, refreshes it, and stores
+the refreshed copy back.
+
+- **Idle users lose their credential.** The credd deletes a user's OAuth
+  credentials about `ABSENT_OWNER_LIFETIME` + `SEC_CREDENTIAL_SWEEP_DELAY`
+  (default 5 minutes + 1 hour) after the user's last job leaves the queue.
+  To keep credentials across longer gaps, raise
+  `SEC_CREDENTIAL_SWEEP_DELAY` (for example to `2592000`, 30 days).
+- **A job submitted without a stored credential is held** with the reason
+  `no Tapis credential in the credd (service tapisgahp); store one with
+  tapis-token login --credd`. After logging in, the user releases it with
+  `condor_release`.
+- **Keep the credential off execute nodes.** A vanilla job with
+  `use_oauth_services = tapisgahp` would have the credential copied into
+  its sandbox. To refuse such jobs:
+
+  ```
+  SUBMIT_REQUIREMENT_NAMES = $(SUBMIT_REQUIREMENT_NAMES) NoTapisCredential
+  SUBMIT_REQUIREMENT_NoTapisCredential = ! stringListMember("tapisgahp", OAuthServicesNeeded ?: "")
+  SUBMIT_REQUIREMENT_NoTapisCredential_REASON = "The Tapis credential cannot be sent to jobs."
+  ```
+
+- The service name `tapisgahp` is chosen not to collide with an OAuth
+  credmon provider. Change it with `TAPIS_GAHP_CREDD_SERVICE` (and
+  `--credd-service` for `tapis-token`, which also reads the setting from
+  the configuration).
+- No credmon is involved; the credential is stored with `NeedRefresh =
+  false`, so a running OAuth credmon leaves it alone.
+
+### File mode
+
+```
+TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json
+```
+
+The user runs `tapis-token login`, which writes the credential to
+`~/.tapis/credential.json`, mode 0600. The GAHP refreshes it in place.
+Several GAHPs and `tapis-token` can share the file; refreshes are serialized
+with a lock file beside it. The refresh token sits on disk as the user.
+
+### Access-token mode (delegation)
+
+When the refresh token must stay elsewhere, such as a GlideinWMS frontend
+providing credentials to a factory's AP, run on the holding host:
+
+```
+tapis-token refresh --daemon --access-token-out /path/to/token
+```
+
+Ship the token file to the AP, then either set `TAPIS_GAHP_TOKEN_FILE` or
+have jobs name it with `+remote_TapisTokenFile = "/path/to/token"`. The GAHP
+re-reads the file when it changes. Only short-lived access tokens reach the
+AP.
+
+### Per-job credentials
+
+`+remote_TapisTokenFile = "/abs/path"` names a credential file or an
+access-token file for one job, overriding the GAHP-wide setting. Without a
+GAHP-wide credential, every job must set it.
+
+## Operations
+
+- **Logs.** The gridmanager log (`GridmanagerLog.<user>`) records each GAHP
+  command and reply. Set `TAPIS_GAHP_LOG = /var/log/condor/TapisGahpLog.$ENV(USER)`
+  and `TAPIS_GAHP_DEBUG = true` for the GAHP's own log.
+- **Restarts.** A Tapis job records where its files are and what to bring
+  back, so a restarted GAHP or gridmanager finishes jobs that an earlier one
+  submitted. `TAPIS_GAHP_STATE_DIR` only caches finished results; entries
+  older than 30 days are pruned.
+- **Removal.** `condor_rm` cancels the Tapis job and deletes its remote
+  directory.
+- **Holds.** Common hold reasons:
+
+  | Reason | Cause |
+  |---|---|
+  | `no Tapis credential in the credd ...` | The user has not stored one, or it was swept |
+  | `no Tapis credential: set +remote_TapisTokenFile ...` | No GAHP-wide credential is configured and the job names none |
+  | `the Tapis refresh token has expired ...` | The user must log in again |
+  | `Tapis job failed: ...` | The job failed in Tapis; the rest is Tapis's last message |
+  | `Output files missing on the execution system: ...` | A `transfer_output_files` entry was not produced |
+  | `staging inputs took longer than ...` | Inputs did not upload within `TAPIS_GAHP_SUBMIT_TIMEOUT` |
+  | `no Tapis execution system` / `no Tapis app` | Set `TAPIS_GAHP_EXEC_SYSTEM` / `TAPIS_GAHP_APP_ID`, or the job's `+remote_` override |
+
+- **Submit timeout.** Large inputs are uploaded during the submit. Inputs
+  that take longer than `TAPIS_GAHP_SUBMIT_TIMEOUT` to upload fail the
+  submit; stage large data on the execution system directly or pass it as a
+  URL in `transfer_input_files`.

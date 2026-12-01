@@ -1,0 +1,13 @@
+universe = grid
+grid_resource = batch tapis
+executable = basic.sh
+arguments = "one 'two words' 'it''s'"
+environment = "GREETING='hello world'"
+input = stdin.txt
+output = basic.out
+error = basic.err
+log = basic.log
+transfer_input_files = input.txt
+transfer_output_files = result.txt
+transfer_output_remaps = "result.txt = basic.result"
+queue

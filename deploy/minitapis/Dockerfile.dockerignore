@@ -1,0 +1,8 @@
+# Build context is the repository root; only the minitapis sources are needed.
+*
+!go.mod
+!go.sum
+!minitapis/
+!cmd/minitapis/
+minitapis/*_test.go
+minitapis/*.md

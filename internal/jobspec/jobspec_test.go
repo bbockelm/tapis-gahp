@@ -1,0 +1,164 @@
+package jobspec
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/PelicanPlatform/classad/classad"
+)
+
+func mustParse(t *testing.T, ad string) *Spec {
+	t.Helper()
+	a, err := classad.Parse(ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Parse(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestParse(t *testing.T) {
+	s := mustParse(t, `[
+		Cmd = "/home/u/job/run.sh"; Iwd = "/home/u/job"; gridtype = "tapis";
+		Arguments = "a 'b c'"; Environment = "X=1";
+		In = "in.txt"; Out = "out.txt"; Err = "/home/u/job/out.txt";
+		TransferInput = "data.csv,/abs/lib/,https://example.org/f.tgz";
+		TransferOutput = "result.dat, sub/deep.txt";
+		TransferOutputRemaps = "result.dat=renamed.dat";
+		RequestMemory = 2048; NodeNumber = 2; SMPGranularity = 8; BatchRuntime = 3601;
+		Queue = "normal"; BatchProject = "TG-123";
+		TapisAppId = "custom-app"; TapisExecSystemId = "frontera"
+	]`)
+	if s.Executable != "run.sh" || s.Stdin != ".htcondor_stdin" || s.Stdout != StdoutName || s.Stderr != StdoutName {
+		t.Fatalf("%+v", s)
+	}
+	wantIn := []Input{
+		{Local: "/home/u/job/run.sh", Remote: "run.sh"},
+		{Local: "/home/u/job/in.txt", Remote: ".htcondor_stdin"},
+		{Local: "/home/u/job/data.csv", Remote: "data.csv"},
+		{Local: "/abs/lib", Remote: ".", Contents: true},
+		{URL: "https://example.org/f.tgz", Remote: "f.tgz"},
+	}
+	if len(s.Inputs) != len(wantIn) {
+		t.Fatalf("inputs %+v", s.Inputs)
+	}
+	for i := range wantIn {
+		if s.Inputs[i] != wantIn[i] {
+			t.Errorf("input %d: %+v want %+v", i, s.Inputs[i], wantIn[i])
+		}
+	}
+	wantOut := []Output{
+		{Remote: StdoutName, Local: "/home/u/job/out.txt"},
+		{Remote: "result.dat", Local: "/home/u/job/renamed.dat"},
+		{Remote: "sub/deep.txt", Local: "/home/u/job/deep.txt"},
+	}
+	if len(s.Outputs) != len(wantOut) {
+		t.Fatalf("outputs %+v", s.Outputs)
+	}
+	for i := range wantOut {
+		if s.Outputs[i] != wantOut[i] {
+			t.Errorf("output %d: %+v want %+v", i, s.Outputs[i], wantOut[i])
+		}
+	}
+	if s.MemoryMB != 2048 || s.Nodes != 2 || s.CoresPerNode != 8 || s.MaxMinutes != 61 ||
+		s.Queue != "normal" || s.Project != "TG-123" || s.AppID != "custom-app" || s.ExecSystemID != "frontera" {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestParseRejects(t *testing.T) {
+	for _, ad := range []string{
+		`[Cmd = "/bin/x"]`,
+		`[Iwd = "/x"]`,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TransferOutput = "../escape"]`,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TransferOutput = "/etc/passwd"]`,
+	} {
+		a, _ := classad.Parse(ad)
+		if _, err := Parse(a); err == nil {
+			t.Errorf("accepted %s", ad)
+		}
+	}
+}
+
+func TestWrapperRuns(t *testing.T) {
+	dir := t.TempDir()
+	s := mustParse(t, `[
+		Cmd = "/x/job.sh"; Iwd = "/x"; Out = "o"; Err = "e";
+		Arguments = "'it''s' '$HOME' 'a b' ';rm'"; Environment = "GREETING='hi there'";
+		In = "/x/in"
+	]`)
+	if err := os.WriteFile(filepath.Join(dir, "job.sh"),
+		[]byte("#!/bin/sh\nfor a in \"$@\"; do echo \"[$a]\"; done\necho \"$GREETING\"\ncat\necho oops >&2\nexit 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".htcondor_stdin"), []byte("from stdin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.Wrapper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, WrapperName), []byte(w), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Run from elsewhere: the wrapper must cd to its own directory.
+	cmd := exec.Command("/bin/sh", filepath.Join(dir, WrapperName))
+	cmd.Dir = t.TempDir()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("wrapper failed: %v %s\n%s", err, out, w)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, StdoutName))
+	want := "[it's]\n[$HOME]\n[a b]\n[;rm]\nhi there\nfrom stdin\n"
+	if string(got) != want {
+		t.Fatalf("stdout %q want %q\n%s", got, want, w)
+	}
+	errOut, _ := os.ReadFile(filepath.Join(dir, StderrName))
+	if string(errOut) != "oops\n" {
+		t.Fatalf("stderr %q", errOut)
+	}
+	rc, _ := os.ReadFile(filepath.Join(dir, ExitStatusName))
+	if strings.TrimSpace(string(rc)) != "3" {
+		t.Fatalf("exit status %q", rc)
+	}
+}
+
+func TestWrapperOddEnvNames(t *testing.T) {
+	dir := t.TempDir()
+	s := mustParse(t, `[Cmd = "/usr/bin/env"; StageCmd = false; Iwd = "/x"; Out = "o";
+		Environment = "A-B=1 'BASH_FUNC_module%%=() { echo hi; }' C=3"]`)
+	w, err := s.Wrapper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, WrapperName), []byte(w), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", filepath.Join(dir, WrapperName)).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, StdoutName))
+	for _, want := range []string{"A-B=1\n", "BASH_FUNC_module%%=() { echo hi; }\n", "C=3\n"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("env output lacks %q:\n%s", want, got)
+		}
+	}
+	bad := mustParse(t, `[Cmd = "/x/a"; Iwd = "/x"; Environment = "-x=1"]`)
+	if _, err := bad.Wrapper(); err == nil {
+		t.Fatal("accepted -x")
+	}
+}
+
+func TestAllOutputs(t *testing.T) {
+	if s := mustParse(t, `[Cmd = "/x/a"; Iwd = "/x"]`); !s.AllOutputs {
+		t.Error("no TransferOutput should mean all outputs")
+	}
+	if s := mustParse(t, `[Cmd = "/x/a"; Iwd = "/x"; TransferOutput = ""]`); s.AllOutputs {
+		t.Error("empty TransferOutput should mean none")
+	}
+}

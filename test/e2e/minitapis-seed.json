@@ -1,0 +1,4 @@
+{
+  "tenant": "dev",
+  "users": {"testuser": "testpassword"}
+}

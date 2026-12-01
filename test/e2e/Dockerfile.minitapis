@@ -1,0 +1,6 @@
+# minitapis on a plain EL9 userland: jobs run shell scripts and need tar.
+FROM almalinux:9
+COPY bin/linux/minitapis /usr/local/bin/minitapis
+COPY test/e2e/minitapis-seed.json /etc/minitapis/seed.json
+EXPOSE 8080
+CMD ["/usr/local/bin/minitapis", "-listen", ":8080", "-config", "/etc/minitapis/seed.json", "-data", "/var/lib/minitapis"]

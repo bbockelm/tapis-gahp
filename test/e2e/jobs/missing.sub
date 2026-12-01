@@ -1,0 +1,7 @@
+universe = grid
+grid_resource = batch tapis
+executable = /bin/true
+transfer_executable = false
+log = missing.log
+transfer_output_files = never_created.txt
+queue

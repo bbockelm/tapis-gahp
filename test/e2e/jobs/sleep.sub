@@ -1,0 +1,7 @@
+universe = grid
+grid_resource = batch tapis
+executable = /bin/sleep
+transfer_executable = false
+arguments = 600
+log = sleep.log
+queue

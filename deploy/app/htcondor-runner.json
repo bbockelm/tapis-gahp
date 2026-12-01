@@ -1,0 +1,19 @@
+{
+  "id": "htcondor-runner",
+  "version": "1.0",
+  "description": "Runs HTCondor jobs submitted through tapis_gahp",
+  "runtime": "ZIP",
+  "containerImage": "tapis://REPLACE-STORAGE-SYSTEM/apps/htcondor-runner-1.0.tgz",
+  "jobType": "BATCH",
+  "strictFileInputs": false,
+  "jobAttributes": {
+    "execSystemId": "REPLACE-EXEC-SYSTEM",
+    "nodeCount": 1,
+    "coresPerNode": 1,
+    "memoryMB": 1024,
+    "maxMinutes": 60,
+    "parameterSet": {
+      "archiveFilter": { "includeLaunchFiles": false }
+    }
+  }
+}

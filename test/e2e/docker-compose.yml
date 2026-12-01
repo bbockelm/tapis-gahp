@@ -1,0 +1,17 @@
+# Built from the repository root: make linux app && docker compose -f test/e2e/docker-compose.yml up
+services:
+  minitapis:
+    build:
+      context: ../..
+      dockerfile: test/e2e/Dockerfile.minitapis
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/v3/jobs/healthcheck"]
+      interval: 2s
+      retries: 30
+  condor:
+    build:
+      context: ../..
+      dockerfile: test/e2e/Dockerfile.condor
+    depends_on:
+      minitapis:
+        condition: service_healthy
