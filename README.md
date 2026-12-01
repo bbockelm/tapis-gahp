@@ -52,3 +52,7 @@ Tapis. It skips when HTCondor's binaries are not on `PATH`.
 
 The GAHP protocol library is
 [golang-gahp](https://github.com/bbockelm/golang-gahp).
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
