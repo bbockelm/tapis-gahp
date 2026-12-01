@@ -10,13 +10,22 @@ permissions:
 
 jobs:
   test:
-    name: Unit and integration tests (with HTCondor)
+    name: Unit and integration tests with HTCondor (${{ matrix.label }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # floor: the minimum in go.mod (oldest Go upstream supports), newest
+        # patch. build: the toolchain in .go-version, newest patch.
+        include:
+          - {label: floor, go-version: '1.26'}
+          - {label: build, go-version-file: .go-version}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          check-latest: true
+          go-version: ${{ matrix.go-version }}
+          go-version-file: ${{ matrix.go-version-file }}
       # test/condor runs a mini pool (master, collector, schedd, credd,
       # gridmanager) and skips without these binaries.
       - name: Install HTCondor
@@ -42,7 +51,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          check-latest: true
+          go-version-file: .go-version
       - name: Run
         run: make e2e
       - name: Logs

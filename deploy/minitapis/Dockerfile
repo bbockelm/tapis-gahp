@@ -11,7 +11,7 @@
 #   docker run --rm -p 8080:8080 -v $PWD/seed.yaml:/etc/minitapis/seed.yaml:ro \
 #       -e MINITAPIS_CONFIG=/etc/minitapis/seed.yaml minitapis
 
-FROM golang:1.26-bookworm AS build
+FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY minitapis/ ./minitapis/
