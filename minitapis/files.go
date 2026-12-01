@@ -75,6 +75,19 @@ func isEscape(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "escapes")
 }
 
+// mkdirAllInRoot is root.MkdirAll, but reports a final component that is a
+// symlink leading outside the root as an escape. Some Go releases report
+// "file exists" for it instead.
+func mkdirAllInRoot(root *os.Root, dir string) error {
+	err := root.MkdirAll(dir, 0o755)
+	if errors.Is(err, fs.ErrExist) {
+		if _, serr := root.Stat(dir); isEscape(serr) {
+			return serr
+		}
+	}
+	return err
+}
+
 // tapisURL is PathUtils.getTapisUrlFromPath.
 func tapisURL(systemID, p string) string {
 	u := systemID + "/" + p
@@ -411,7 +424,7 @@ func (s *Server) handleFilesPost(w http.ResponseWriter, r *http.Request) {
 // writeFileInRoot creates parent directories and writes rel from src.
 func writeFileInRoot(root *os.Root, rel string, src io.Reader, mode fs.FileMode) error {
 	if dir := path.Dir(rel); dir != "." {
-		if err := root.MkdirAll(dir, 0o755); err != nil {
+		if err := mkdirAllInRoot(root, dir); err != nil {
 			return err
 		}
 	}
@@ -483,7 +496,7 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	if rel != "" {
-		if err := root.MkdirAll(rel, 0o755); err != nil {
+		if err := mkdirAllInRoot(root, rel); err != nil {
 			s.filesFail(w, r, sys, "mkdir", *req.Path, err)
 			return
 		}
