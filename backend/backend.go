@@ -393,6 +393,7 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	}
 	dir := path.Join(stagingDir, dirName)
 
+	spec.FindPrivateInputs()
 	wrapper, err := spec.Wrapper()
 	if err != nil {
 		return "", err
