@@ -324,7 +324,7 @@ BASE=${TMPDIR:-/tmp}/tapis-annex.${SLURM_JOB_ID:-$$}
 rm -rf "$BASE"
 mkdir -p "$(dirname "$BASE")"
 mkdir -m 0700 "$BASE"
-# shellcheck disable=SC2317 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
 cleanup() {
     if [ -d "${CONDOR_DIR:-}/local/log" ]; then
         tar -czf "$LOGS" -C "$CONDOR_DIR/local" log 2>/dev/null || true
@@ -350,7 +350,7 @@ log "starting HTCondor: schedd $SCHEDD_NAME in $POOL, owner $OWNER, annex $ANNEX
 condor_master -f &
 MASTER=$!
 
-# shellcheck disable=SC2317 # run by the TERM and INT trap
+# shellcheck disable=SC2317,SC2329 # run by the TERM and INT trap
 stop() {
     log "stopping HTCondor ($1)"
     kill -QUIT "$MASTER" 2>/dev/null || true

@@ -40,6 +40,7 @@ type ap struct {
 	port    int
 	release string
 	master  *exec.Cmd
+	schedd  string // the schedd's Name, SCHEDD_NAME@<this host's name>
 }
 
 func releaseDir(t *testing.T) string {
@@ -194,7 +195,8 @@ COLLECTOR.ALLOW_ADVERTISE_STARTD = $(ALLOW_ADVERTISE_STARTD) *@$(UID_DOMAIN)
 	a.master = startMaster(t, a.config)
 	a.waitFor("the schedd", func() bool {
 		out, err := a.tool("condor", "condor_status", "-schedd", "-af", "Name")
-		return err == nil && strings.Contains(out, scheddKey+"@")
+		a.schedd = strings.TrimSpace(out)
+		return err == nil && strings.HasPrefix(a.schedd, scheddKey+"@")
 	})
 	return a
 }
@@ -331,7 +333,7 @@ func startPilot(t *testing.T, a *ap, token, extra string) (*exec.Cmd, string) {
 	local := filepath.Join(dir, "local")
 	script := filepath.Join(testenv.ModuleRoot(), "annex", "pilot.sh")
 	cmd := exec.Command("bash", script,
-		"--schedd", scheddKey+"@localhost", "--pool", fmt.Sprintf("127.0.0.1:%d", a.port),
+		"--schedd", a.schedd, "--pool", fmt.Sprintf("127.0.0.1:%d", a.port),
 		"--owner", owner, "--token", filepath.Join(token, "token"),
 		"--lifetime", "3600", "--cpus", "1", "--memory", "512", "--idle", "600",
 		"--dry-run", local, "--tarball-url", "file:///unused")
@@ -375,7 +377,7 @@ func TestPilotOnATokenOnlyAccessPoint(t *testing.T) {
 	} {
 		args := []string{"condor_ping", "-type", c.daemon}
 		if c.daemon == "schedd" {
-			args = append(args, "-name", scheddKey+"@localhost")
+			args = append(args, "-name", a.schedd)
 		}
 		out, err := a.tool("pilot", append(args, c.level)...)
 		if (err == nil) != c.allowed {
