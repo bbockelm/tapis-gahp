@@ -1,7 +1,9 @@
 # Running against TACC's Tapis tenant
 
-Steps 1–4 have been run against `tacc.tapis.io` and Stampede3. Steps 5–6
-are the plan for the first real job; correct them as you go.
+All steps have been run against `tacc.tapis.io` and Stampede3
+(2026-12-01): the first job ran on `skx-dev` (Slurm job 3783070) and its
+outputs came back. `go test ./test/live` repeats it with your own system,
+app and allocation (see `test/live/live_test.go`).
 
 ## 1. Credential
 
@@ -144,16 +146,13 @@ queue
 system's logical queues, which is not necessarily the Slurm partition name.
 `batch_project` becomes `--account=<allocation>`, and `batch_runtime` (in seconds) becomes `maxMinutes`, rounded up.
 
-## What to watch the first time
+## What the first job showed
 
-- **Upload paths.** Does `POST /v3/files/ops/<system>/<path>` create the
-  parent directories on a TACC system?
-- **Exec directories.** Does Jobs accept a leading-`/` `execSystemExecDir`
-  that is relative to `rootDir`? It should.
-- **Notes.** Does the `notes` object round-trip unchanged on
-  `GET /v3/jobs/{uuid}`? Restart safety depends on it.
-- **Wrapper and exit code.** `tapisjob_app.sh` runs `/bin/sh .htcondor_job.sh`
-  in the exec dir, and `.htcondor_exit_status` should appear there.
-- **Scheduler options.** Does `--account=` in `schedulerOptions` pass TACC's
-  `--tapis-profile` checks, and is the `name` field on scheduler options
-  accepted?
+- Uploads into a new job directory work; Jobs accepts the `rootDir`-relative
+  exec directory; the job's notes come back intact (the GAHP fetched the
+  outputs they list).
+- The wrapper ran under the ZIP runtime and the job reported exit 0. A
+  non-zero exit has not been tried on TACC yet.
+- The job got **one CPU** (`nproc` = 1): Tapis asks Slurm for one core per
+  node unless told otherwise, and HTCondor does not pass `request_cpus` to
+  the GAHP. Stampede3 charges whole nodes regardless.
