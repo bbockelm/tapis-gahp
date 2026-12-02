@@ -233,19 +233,31 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	}
 
 	s.MemoryMB = integer(ad, "RequestMemory")
-	s.Nodes = integer(ad, "NodeNumber")
-	if s.Nodes == 0 {
-		s.Nodes = integer(ad, "HostNumber")
-	}
+	// As the blahp reads them (its Slurm script: HostNumber is -N,
+	// NodeNumber -n, SMPGranularity --ntasks-per-node): HostNumber is
+	// nodes, NodeNumber is cores in all, SMPGranularity cores per node.
+	// An HTCondor-CE route sets NodeNumber and SMPGranularity both to a
+	// pilot's xcount, which is one node.
+	hosts, tasks := integer(ad, "HostNumber"), integer(ad, "NodeNumber")
 	s.CoresPerNode = integer(ad, "SMPGranularity")
 	if s.CoresPerNode == 0 {
 		s.CoresPerNode = integer(ad, "HostSMPSize")
+	}
+	if s.CoresPerNode == 0 && tasks > 0 {
+		s.CoresPerNode = tasks
+		if hosts > 0 {
+			s.CoresPerNode = (tasks + hosts - 1) / hosts
+		}
 	}
 	if s.CoresPerNode == 0 {
 		// The gridmanager does not copy request_cpus into the submit ad;
 		// it arrives as +remote_RequestCpus or through CERequirements.
 		// Without it Tapis asks for one core per node.
 		s.CoresPerNode = integer(ad, "RequestCpus")
+	}
+	s.Nodes = hosts
+	if s.Nodes == 0 && tasks > 0 && s.CoresPerNode > 0 {
+		s.Nodes = (tasks + s.CoresPerNode - 1) / s.CoresPerNode
 	}
 	s.GPUs = integer(ad, "GPUNumber")
 	if rt := integer(ad, "BatchRuntime"); rt > 0 { // seconds

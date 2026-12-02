@@ -86,13 +86,15 @@ access point needs no Tapis attributes in the submit file.
 | `BatchProject` (`batch_project`) | `--account=` scheduler option |
 | `BatchRuntime` (`batch_runtime`, s) | `maxMinutes`, rounded up |
 | `RequestMemory` | `memoryMB` |
-| `SMPGranularity`, `HostSMPSize`, else `RequestCpus` | `coresPerNode` |
-| `NodeNumber`, `HostNumber` | `nodeCount` |
+| `SMPGranularity`, `HostSMPSize`, else `NodeNumber` / `HostNumber`, else `RequestCpus` | `coresPerNode` |
+| `HostNumber`, else `NodeNumber` / `coresPerNode` (rounded up) | `nodeCount` |
 | `GPUNumber` | `--gpus=` scheduler option |
 | `BatchExtraSubmitArgs` | scheduler options, verbatim |
 
 The gridmanager copies `RequestMemory` and `GPUNumber` but not
-`RequestCpus`, so a job sets `+remote_RequestCpus`.
+`RequestCpus`, so a job sets `+remote_RequestCpus`. As in the blahp,
+`NodeNumber` counts cores in all (`sbatch -n`), not nodes; an HTCondor-CE
+route sets it and `SMPGranularity` to a pilot's `xcount`.
 
 ## Identity, restarts and repeated submits
 

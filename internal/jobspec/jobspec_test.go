@@ -66,7 +66,7 @@ func TestParse(t *testing.T) {
 			t.Errorf("output %d: %+v want %+v", i, s.Outputs[i], wantOut[i])
 		}
 	}
-	if s.MemoryMB != 2048 || s.Nodes != 2 || s.CoresPerNode != 8 || s.MaxMinutes != 61 ||
+	if s.MemoryMB != 2048 || s.Nodes != 1 || s.CoresPerNode != 8 || s.MaxMinutes != 61 ||
 		s.Queue != "normal" || s.Project != "TG-123" || s.AppID != "custom-app" || s.ExecSystemID != "frontera" {
 		t.Fatalf("%+v", s)
 	}
@@ -178,6 +178,31 @@ func TestRequestCpus(t *testing.T) {
 	} {
 		if s := mustParse(t, tc.ad); s.CoresPerNode != tc.want {
 			t.Errorf("%s: cores per node %d, want %d", tc.ad, s.CoresPerNode, tc.want)
+		}
+	}
+}
+
+// Nodes and cores as the blahp reads them: HostNumber nodes, NodeNumber
+// cores in all, SMPGranularity cores per node.
+func TestNodesAndCores(t *testing.T) {
+	for _, tc := range []struct {
+		attrs        string
+		nodes, cores int64
+	}{
+		{``, 0, 0},
+		// An HTCondor-CE route, for a pilot with xcount = 48.
+		{`NodeNumber = 48; SMPGranularity = 48`, 1, 48},
+		{`NodeNumber = 96; SMPGranularity = 48`, 2, 48},
+		{`HostNumber = 2; SMPGranularity = 48`, 2, 48},
+		{`HostNumber = 2; NodeNumber = 96`, 2, 48},
+		{`NodeNumber = 16`, 1, 16},
+		{`HostNumber = 3`, 3, 0},
+		{`HostNumber = 2; HostSMPSize = 56`, 2, 56},
+		{`NodeNumber = 112; HostSMPSize = 56`, 2, 56},
+	} {
+		s := mustParse(t, `[Cmd = "/bin/true"; Iwd = "/x"; StageCmd = false; `+tc.attrs+`]`)
+		if s.Nodes != tc.nodes || s.CoresPerNode != tc.cores {
+			t.Errorf("%s: %d nodes x %d cores, want %d x %d", tc.attrs, s.Nodes, s.CoresPerNode, tc.nodes, tc.cores)
 		}
 	}
 }
