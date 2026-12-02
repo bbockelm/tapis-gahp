@@ -330,39 +330,35 @@ point. Administrator default: `TAPIS_GAHP_TOKEN_FILE`.
 
 ## GlideinWMS factories
 
-A factory submits for many frontends, each with its own tenant, allocation
-and credential, through one GAHP per factory user and schedd. Configure the
-GAHP only, and put everything else on the entry.
+[glideinwms.md](glideinwms.md) walks through a factory entry and a frontend end to end.
+
+A GlideinWMS factory can't submit `batch tapis` itself. For every `batch`
+grid type it adds SSH options and `user@host` to the grid resource, which
+selects the remote GAHP over SSH instead of `tapis_gahp`. Glideins go
+through an HTCondor-CE instead. The factory entry is an ordinary `condor`
+entry. The CE's route sets `GridResource = "batch tapis"` and every
+`remote_Tapis*` attribute, and the CE's gridmanager runs `tapis_gahp` as
+the local account the frontend's token maps to:
 
 ```
-# condor_config on the factory
+# /etc/condor-ce/config.d/90-tapis.conf on the CE
 TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
-TAPIS_GAHP_STATE_DIR = /var/lib/gwms-factory/tapis_gahp
+JOB_ROUTER_ROUTE_NAMES = Tapis
+JOB_ROUTER_ROUTE_Tapis @=jrt
+  GridResource = "batch tapis"
+  default_queue = skx
+  SET remote_TapisBaseUrl "https://tacc.tapis.io"
+  SET remote_TapisTokenFile "/home/<account>/.tapis/credential.json"
+  SET remote_TapisExecSystemId "stampede3-<TACC user>"
+  SET remote_TapisAppId "htcondor-runner-<TACC user>"
+  SET BatchProject "<charge code>"
+@jrt
 ```
 
-For each frontend's Tapis identity, as the factory user, store its
-credential in the credd under a handle and prepare its system and app:
-
-```
-htcondor-tapis login  --credd --credd-handle frontend_osg --base-url https://tacc.tapis.io
-htcondor-tapis setup  --credd --credd-handle frontend_osg --from stampede3-tapis --root <its $SCRATCH>
-htcondor-tapis verify --credd --credd-handle frontend_osg --system stampede3-<identity>
-```
-
-and set the job attributes per entry (in the entry's submit attributes):
-
-```
-+remote_TapisBaseUrl      = "https://tacc.tapis.io"
-+remote_TapisCreddHandle  = "frontend_osg"
-+remote_TapisExecSystemId = "stampede3-<identity>"
-+remote_TapisAppId        = "htcondor-runner-<identity>"
-batch_queue   = skx
-batch_project = <allocation>
-+remote_RequestCpus = 48
-```
-
-A job whose handle holds no credential is held, with the `htcondor-tapis`
-command that stores it in the hold reason.
+As that account, `htcondor-tapis login`, `setup` and `verify` prepare the
+credential, system and app; give `verify` the CE's configuration with
+`CONDOR_CONFIG=/etc/condor-ce/condor_config`. The CE passes the pilot's
+`xcount` on as cores on one node.
 
 Many GAHPs may submit to the same tenant. Each job carries the
 gridmanager's `JobDirectory` (pool, schedd name, job id and submit time),
