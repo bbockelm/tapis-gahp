@@ -225,7 +225,7 @@ same name.
 | `TAPIS_GAHP_MAX_REQUESTS_PER_SECOND` | 5 | Requests per second to each tenant (0: unlimited) |
 | `TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT` | 16 | Concurrent requests to each tenant (0: unlimited) |
 | `TAPIS_GAHP_SUBMIT_TIMEOUT` | 240 | Seconds a submit, uploads included, may take. Keep it below `GRIDMANAGER_GAHP_CALL_TIMEOUT` (300). |
-| `TAPIS_GAHP_LOG` | | Log file. Without one, warnings go to the gridmanager log. |
+| `TAPIS_GAHP_LOG` | | Log file, written as the job owner. Without one (or if it cannot be opened), warnings go to the gridmanager log. |
 | `TAPIS_GAHP_DEBUG` | false | Debug logging |
 
 ## Credentials
@@ -373,8 +373,11 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
   runs a small job through the installed `tapis_gahp` without HTCondor,
   reporting each step.
 - **Logs.** The gridmanager log (`GridmanagerLog.<user>`) records each GAHP
-  command and reply. Set `TAPIS_GAHP_LOG = /var/log/condor/TapisGahpLog.$ENV(USER)`
-  and `TAPIS_GAHP_DEBUG = true` for the GAHP's own log.
+  command and reply, and the GAHP's warnings. For the GAHP's own log, set
+  `TAPIS_GAHP_LOG = $ENV(HOME)/.tapis/tapis_gahp.log` and
+  `TAPIS_GAHP_DEBUG = true`: the GAHP runs as the job owner, so the log
+  must be somewhere the owner can write. If it cannot be opened, the GAHP
+  says so in the gridmanager log and logs there.
 - **Restarts.** A Tapis job records where its files are and what to bring
   back, so a restarted GAHP or gridmanager finishes jobs that an earlier one
   submitted. `TAPIS_GAHP_STATE_DIR` only caches finished results; entries

@@ -369,7 +369,7 @@ Follow the pilot along the path and stop at the first link that is broken.
 | `reconfig_frontend` says `DN not defined` | its output | a collector or schedd without `DN` |
 | The entry log shows `condor_submit: unknown host <name>` | `/var/log/gwms-factory/server/entry_*/*.err.log` | the factory schedd's name has no `@` |
 | The pilot stays idle at the factory, and the CGAHP log shows `Error locating schedd` | `/tmp/CGAHPWorkerLog.<factory user>` | `gatekeeper` is not the CE's full host name |
-| The routed job is held or the GAHP won't start | `condor_ce_q -af HoldReason`; `/var/log/condor-ce/GridmanagerLog.<user>` | `TAPIS_GAHP_LOG` not writable by the mapped user |
+| The routed job is held | `condor_ce_q -af HoldReason`; `/var/log/condor-ce/GridmanagerLog.<user>` | The hold reason; the gridmanager log also has the GAHP's warnings (an unwritable `TAPIS_GAHP_LOG` among them) |
 | Tapis rejects the job | `TapisGahpLog`; run `htcondor-tapis verify` as the mapped user | credential, system, app or queue |
 | The glidein runs but never joins: `security policy is invalid` in its StartdLog | the glidein's logs, returned to `/var/log/gwms-factory/client/.../job.*.err` | the token was readable by others (fixed in `tapis_gahp`: private inputs stay private) |
 

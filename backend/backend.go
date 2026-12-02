@@ -401,6 +401,12 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	if err := b.c.Mkdir(ctx, system, dir); err != nil {
 		return "", fmt.Errorf("creating job directory %s on %s: %w", dir, system, err)
 	}
+	// Owner-only before anything is uploaded: uploads take the account's
+	// umask, and inputs (a glidein's token, say) wait there until the job
+	// starts. Best effort: the system may not allow it.
+	if err := b.c.Chmod(ctx, system, dir, "700"); err != nil {
+		b.log.Warn("could not make the job directory owner-only", "system", system, "dir", dir, "err", err)
+	}
 	var fileInputs []tapis.FileInput
 	if err := b.stageIn(ctx, system, dir, spec, wrapper, &fileInputs); err != nil {
 		b.removeDir(system, dir)

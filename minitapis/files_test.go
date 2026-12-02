@@ -252,3 +252,32 @@ func TestFilesUnauthorizedUploadIsPlainText(t *testing.T) {
 		t.Errorf("unauthenticated upload: %d %s", r.code, r.body)
 	}
 }
+
+// CHMOD through the native Linux operation, with the request's two fields
+// only, as at TACC (2026-12): "recursive" is rejected.
+func TestFilesChmod(t *testing.T) {
+	e := newTestEnv(t)
+	e.call("POST", "/v3/systems", storageSystem("st", "store"), 201)
+	e.call("POST", "/v3/files/ops/st", map[string]string{"path": "jobs/j1"}, 200)
+	perms := func() string {
+		for _, f := range listing(t, e.call("GET", "/v3/files/ops/st/jobs", nil, 200)) {
+			if f.Name == "j1" {
+				return f.NativePermissions
+			}
+		}
+		return ""
+	}
+	e.call("POST", "/v3/files/utils/linux/st/jobs/j1", map[string]string{"operation": "CHMOD", "argument": "755"}, 200)
+	if p := perms(); p != "rwxr-xr-x" {
+		t.Errorf("after 755: %s", p)
+	}
+	e.call("POST", "/v3/files/utils/linux/st/jobs/j1", map[string]string{"operation": "CHMOD", "argument": "700"}, 200)
+	if p := perms(); p != "rwx------" {
+		t.Errorf("after 700: %s", p)
+	}
+	e.call("POST", "/v3/files/utils/linux/st/jobs/j1", map[string]any{"operation": "CHMOD", "argument": "755", "recursive": false}, 400)
+	e.call("POST", "/v3/files/utils/linux/st/jobs/j1", map[string]string{"operation": "CHMOD", "argument": "rwx"}, 400)
+	if p := perms(); p != "rwx------" {
+		t.Errorf("a rejected request changed the mode: %s", p)
+	}
+}

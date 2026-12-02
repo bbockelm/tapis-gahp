@@ -2,6 +2,8 @@ package minitapis
 
 import (
 	"archive/zip"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -521,6 +523,59 @@ func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.filesOK(w, r, "mkdir", sys.ID, *req.Path, nil)
+}
+
+// POST /v3/files/utils/linux/{sys}/{path} {"operation": "CHMOD", "argument": "700"}
+//
+// NativeLinuxOpRequest has exactly these two fields; Tapis rejects any
+// other (e.g. "recursive") with Jackson's unknown-field error. Only CHMOD
+// is implemented here.
+func (s *Server) handleFilesLinuxOp(w http.ResponseWriter, r *http.Request) {
+	sys, ok := s.filesSystem(w, r)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, "FAPI_JSON_ERROR "+err.Error())
+		return
+	}
+	var req struct {
+		Operation string `json:"operation"`
+		Argument  string `json:"argument"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		s.writeError(w, http.StatusBadRequest, "Unrecognized field or bad JSON (class edu.utexas.tacc.tapis.files.api.models.NativeLinuxOpRequest): "+err.Error())
+		return
+	}
+	p := r.PathValue("path")
+	if req.Operation != "CHMOD" {
+		s.writeError(w, http.StatusBadRequest, "minitapis: only CHMOD is implemented")
+		return
+	}
+	mode, err := strconv.ParseUint(req.Argument, 8, 32)
+	if err != nil || mode > 0o7777 {
+		s.writeError(w, http.StatusBadRequest, "FILES_LINUXOP_ERR invalid permissions: "+req.Argument)
+		return
+	}
+	root, err := openRoot(sys)
+	if err != nil {
+		s.filesFail(w, r, sys, "linuxOp", p, err)
+		return
+	}
+	defer root.Close()
+	if err := root.Chmod(tapisRelPath(p), fs.FileMode(mode)); err != nil {
+		s.filesFail(w, r, sys, "linuxOp", p, err)
+		return
+	}
+	msg := fmt.Sprintf("FAPI_LINUX_OP_DONE Linux operation complete. %s Operation: CHMOD System: %s Path: %s",
+		s.authMsg(userFrom(r)), sys.ID, p)
+	s.writeJava(w, http.StatusOK, "success", msg, map[string]any{
+		"command":  fmt.Sprintf("chmod '%s' '%s'", req.Argument, p),
+		"exitCode": 0, "stdOut": "", "stdErr": "",
+	}, map[string]any{})
 }
 
 // DELETE /v3/files/ops/{sys}/{path}: recursive.
