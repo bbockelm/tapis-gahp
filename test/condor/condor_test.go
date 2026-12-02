@@ -430,3 +430,64 @@ queue
 		t.Fatalf("HoldReason %q", reason)
 	}
 }
+
+// The documented path, assuming nothing of the administrator but
+// TAPIS_GAHP: the user logs in, runs setup, submits the submit file setup
+// printed, and verify finds nothing wrong.
+func TestSubmitFileFromSetup(t *testing.T) {
+	p := newPool(t, "TAPIS_GAHP_BASE_URL =\nTAPIS_GAHP_EXEC_SYSTEM =\nTAPIS_GAHP_APP_ID =\nTAPIS_GAHP_APP_VERSION =\nTAPIS_GAHP_STAGING_DIR =")
+	cli := filepath.Join(p.bin, "htcondor-tapis")
+	writeFile(t, filepath.Join(p.home, "pw"), "secret\n", 0o600)
+	p.run(p.home, cli, "login", "--base-url", p.tenant.URL, "--username", "alice", "--password-file", filepath.Join(p.home, "pw"))
+	sub := p.run(p.home, cli, "setup", "--host", "localhost", "--root", "/scratch/alice", "--system", "mine", "--project", "TG-0001")
+	for _, want := range []string{`+remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"`, `+remote_TapisExecSystemId = "mine"`,
+		`+remote_TapisAppId        = "htcondor-runner-alice"`, "batch_project = TG-0001", "queue\n"} {
+		if !strings.Contains(sub, want) {
+			t.Fatalf("setup's submit file lacks %q:\n%s", want, sub)
+		}
+	}
+	iwd := t.TempDir()
+	writeFile(t, filepath.Join(iwd, "hello.sub"), sub, 0o644)
+	p.submit(iwd, "hello.sub")
+	done := p.waitEvent(filepath.Join(iwd, "hello.log"), "005", 0, 3*time.Minute)
+	if !strings.Contains(done, "Normal termination (return value 0)") {
+		t.Fatalf("job did not succeed:\n%s", done)
+	}
+	if out, _ := os.ReadFile(filepath.Join(iwd, "hello.out")); len(strings.TrimSpace(string(out))) == 0 {
+		t.Fatal("hello.out is empty")
+	}
+	if out := p.run(p.home, cli, "verify"); strings.Contains(out, "FAIL") {
+		t.Fatalf("verify:\n%s", out)
+	}
+}
+
+// A credd credential named by the job alone: no TAPIS_GAHP_USE_CREDD and no
+// tenant in the configuration, as docs/admin.md shows it.
+func TestCreddCredentialNamedByTheJob(t *testing.T) {
+	p := newPool(t, "TAPIS_GAHP_BASE_URL =")
+	writeFile(t, filepath.Join(p.home, "pw"), "secret\n", 0o600)
+	p.run(p.home, filepath.Join(p.bin, "htcondor-tapis"), "login", "--credd",
+		"--base-url", p.tenant.URL, "--username", "alice", "--password-file", filepath.Join(p.home, "pw"))
+	iwd := t.TempDir()
+	writeFile(t, filepath.Join(iwd, "job.sub"), `universe = grid
+grid_resource = batch tapis
+executable = /bin/echo
+transfer_executable = false
+arguments = from-the-credd
+output = job.out
+log = job.log
++remote_TapisBaseUrl      = "`+p.tenant.URL+`"
++remote_TapisCreddService = "tapisgahp"
++remote_TapisExecSystemId = "hpc"
++remote_TapisAppId        = "htcondor-runner"
+queue
+`, 0o644)
+	p.submit(iwd, "job.sub")
+	done := p.waitEvent(filepath.Join(iwd, "job.log"), "005", 0, 3*time.Minute)
+	if !strings.Contains(done, "Normal termination (return value 0)") {
+		t.Fatalf("job did not succeed:\n%s", done)
+	}
+	if got, _ := os.ReadFile(filepath.Join(iwd, "job.out")); string(got) != "from-the-credd\n" {
+		t.Fatalf("job.out %q", got)
+	}
+}

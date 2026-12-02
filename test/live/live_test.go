@@ -68,20 +68,17 @@ func TestHelloOnTheExecutionSystem(t *testing.T) {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	state := t.TempDir()
+	// As the docs assume: the access point sets only TAPIS_GAHP, and the
+	// job names its tenant, credential, system and app.
 	h := htcondor.SetupCondorHarnessWithConfig(t, fmt.Sprintf(`
 DAEMON_LIST = MASTER, COLLECTOR, SCHEDD
 TAPIS_GAHP = %s
-TAPIS_GAHP_BASE_URL = %s
-TAPIS_GAHP_CREDENTIAL_FILE = %s
-TAPIS_GAHP_EXEC_SYSTEM = %s
-TAPIS_GAHP_APP_ID = %s
-TAPIS_GAHP_APP_VERSION = 1.0
 TAPIS_GAHP_STATE_DIR = %s
 TAPIS_GAHP_LOG = $(LOG)/TapisGahpLog
 TAPIS_GAHP_DEBUG = true
 GRIDMANAGER_JOB_PROBE_INTERVAL = 10
 GRIDMANAGER_DEBUG = D_FULLDEBUG
-`, filepath.Join(bin, "tapis_gahp"), base, cred, system, app, state))
+`, filepath.Join(bin, "tapis_gahp"), state))
 	t.Cleanup(func() {
 		for _, name := range []string{"TapisGahpLog", "SchedLog"} {
 			if data, err := os.ReadFile(filepath.Join(h.GetLogDir(), name)); err == nil {
@@ -128,8 +125,12 @@ batch_queue = %s
 batch_project = %s
 batch_runtime = 600
 +remote_RequestCpus = %s
++remote_TapisBaseUrl      = "%s"
++remote_TapisTokenFile    = "%s"
++remote_TapisExecSystemId = "%s"
++remote_TapisAppId        = "%s"
 queue
-`, queue, project, cpus), 0o644)
+`, queue, project, cpus, base, cred, system, app), 0o644)
 
 	run := func(name string, args ...string) string {
 		c := exec.Command(name, args...)

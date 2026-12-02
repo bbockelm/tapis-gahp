@@ -18,25 +18,39 @@ Getting started on TACC (details in [docs/tacc.md](docs/tacc.md)):
 ```
 htcondor-tapis create-client --base-url https://tacc.tapis.io   # once
 htcondor-tapis login                                            # approve in a browser
-htcondor-tapis setup --from stampede3-tapis --root $SCRATCH     # prints the HTCondor settings
+htcondor-tapis setup --from stampede3-tapis --root $SCRATCH --project <charge code> > hello.sub
 htcondor-tapis verify
+condor_submit hello.sub
 ```
 
+`setup` prepares the tenant and prints a complete submit file. It assumes
+nothing of the access point but `TAPIS_GAHP`:
+
 ```
-# submit file
-universe = grid
+universe      = grid
 grid_resource = batch tapis
-executable = job.sh
-transfer_input_files = data.csv
+
+executable            = job.sh
+transfer_input_files  = data.csv
 transfer_output_files = results
 output = job.out
-error = job.err
-log = job.log
-batch_queue = skx-dev
-batch_project = <allocation>
+error  = job.err
+log    = job.log
+
++remote_TapisBaseUrl      = "https://tacc.tapis.io"
++remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"
++remote_TapisExecSystemId = "stampede3-<you>"
++remote_TapisAppId        = "htcondor-runner-<you>"
+
+batch_queue   = skx-dev
+batch_project = <charge code>
+batch_runtime = 600
 +remote_RequestCpus = 48
 queue
 ```
+
+An administrator may set some of these as defaults (see
+[docs/admin.md](docs/admin.md)), but a job never needs them.
 
 `htcondor-tapis` never asks for a password: logins go through the tenant's
 own web pages.

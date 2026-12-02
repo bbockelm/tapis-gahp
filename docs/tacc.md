@@ -45,15 +45,15 @@ Your TACC password goes only into TACC's own pages, never into
    keeps the credential in the credd instead of a file
    (see [admin.md](admin.md)).
 
-## 2. The tenant
+## 2. The tenant, and your submit file
 
 ```
-htcondor-tapis setup --from stampede3-tapis --root $SCRATCH
+htcondor-tapis setup --from stampede3-tapis --root $SCRATCH --project <charge code> > hello.sub
 ```
 
 Use the value of `$SCRATCH` on the machine (e.g. `/scratch/02597/<you>`).
-`setup` prints the HTCondor settings for step 3. It does three things, each
-left alone if already done, so it can be run again:
+`setup` does three things, each left alone if already done, so it can be
+run again:
 
 1. **An execution system.** TACC's public systems run only container jobs
    (`jobRuntimes: SINGULARITY`); tapis_gahp's runner app is a plain `ZIP`
@@ -70,70 +70,78 @@ left alone if already done, so it can be run again:
    `$SCRATCH/apps/` and creates `htcondor-runner-<you>`, private to you.
    App ids are unique across the tenant, hence your name in it.
 
-Job directories go under `$SCRATCH/htcondor-jobs` (`TAPIS_GAHP_STAGING_DIR`,
-relative to the system's `rootDir`).
-
-## 3. HTCondor
-
-Put what `setup` printed in the access point's configuration, e.g.
-`/etc/condor/config.d/60-tapis-<you>.conf` (the package's
-`50-tapis-gahp.conf` already sets `TAPIS_GAHP`):
+It then prints a complete submit file using what it made (its progress
+goes to the terminal, the file to `hello.sub`). It needs nothing from the
+access point's HTCondor configuration but `TAPIS_GAHP`, which the
+`tapis-gahp` package sets:
 
 ```
-TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
-TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json
-TAPIS_GAHP_EXEC_SYSTEM = stampede3-<you>
-TAPIS_GAHP_APP_ID = htcondor-runner-<you>
-TAPIS_GAHP_APP_VERSION = 1.0
-TAPIS_GAHP_STAGING_DIR = htcondor-jobs
-```
-
-With several users on one access point, set these per job instead
-(`+remote_TapisExecSystemId`, `+remote_TapisAppId`; see
-[admin.md](admin.md#per-job-settings)).
-
-Then check everything, changing nothing:
-
-```
-htcondor-tapis verify
-```
-
-It checks the credential, the system, Tapis's login to it, the app and its
-archive, and that HTCondor's settings point at them; each failure says how
-to fix it.
-
-## 4. A first job
-
-```
-universe = grid
+universe      = grid
 grid_resource = batch tapis
-executable = hello.sh
+
+executable          = /bin/hostname
+transfer_executable = false
 output = hello.out
-error = hello.err
-log = hello.log
-batch_queue = skx-dev
+error  = hello.err
+log    = hello.log
+
+# Where and as whom: the tenant, your credential, your system and app.
++remote_TapisBaseUrl      = "https://tacc.tapis.io"
++remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"
++remote_TapisExecSystemId = "stampede3-<you>"
++remote_TapisAppId        = "htcondor-runner-<you>"
+
+# The batch job.
+# The system's queues: icx, skx, skx-dev, pvc, spr.
+batch_queue   = skx
 batch_project = <charge code>
+# Seconds.
 batch_runtime = 600
+# Cores per node; without it the job gets one core of a node charged in full.
 +remote_RequestCpus = 48
 queue
 ```
 
-- `batch_queue` becomes the Tapis job's logical queue. It must name one of
-  the system's logical queues (`htcondor-tapis verify` lists the system;
-  Stampede3's are `skx`, `skx-dev`, `icx`, `spr`, `pvc`). `skx-dev` allows
-  two hours and three jobs at a time.
+- `batch_queue` is one of the system's logical queues. `skx-dev` (two hours,
+  three jobs at a time) is the quickest for a first try; change it here.
 - `batch_project` becomes `sbatch --account`. Slurm shows it in lower case
   (`sacct -j <id> --format=Account`).
 - `batch_runtime` (seconds) becomes the Tapis job's `maxMinutes`, rounded
   up.
-- `+remote_RequestCpus` becomes cores per node. Without it Tapis asks for one
-  core, and Stampede3 charges the whole node regardless: 48 cores on `skx`,
-  80 on `icx`, 112 on `spr`. HTCondor does not pass `request_cpus` to the
-  GAHP itself.
+- `+remote_RequestCpus` becomes cores per node; Stampede3 charges the whole
+  node regardless (48 cores on `skx`, 80 on `icx`, 112 on `spr`). HTCondor
+  does not pass `request_cpus` to the GAHP itself.
+- For your own work, replace the executable with your script (it is sent
+  with the job) and add `transfer_input_files` and `transfer_output_files`.
+- Submit files allow comments only on lines of their own.
 
-A job like this costs about a sixth of a node-hour. `go test ./test/live`
-runs it from a source tree against your own system, app and allocation
-(see `test/live/live_test.go`).
+## 3. Check, then submit
+
+```
+htcondor-tapis verify
+condor_submit hello.sub
+condor_q
+```
+
+`verify` checks, changing nothing, your credential, the system, Tapis's
+login to it, the app and its archive, and that the access point has
+`TAPIS_GAHP`; each failure says how to fix it. A job like this costs about
+a sixth of a node-hour. `go test ./test/live` runs one from a source tree
+against your own system, app and allocation (see
+`test/live/live_test.go`).
+
+## Optional: administrator defaults
+
+An administrator can put the tenant and credential location in the access
+point's configuration so submit files can leave out those two lines:
+
+```
+TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
+TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json
+```
+
+The system and app are yours, so keep them in the submit file on an access
+point shared with other users. See [admin.md](admin.md).
 
 ## What the first job showed
 

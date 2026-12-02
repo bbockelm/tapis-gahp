@@ -22,8 +22,8 @@ import (
 func verifyCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	sc := addSetupClientFlags(fs)
-	system := fs.String("system", "", "execution system (default: TAPIS_GAHP_EXEC_SYSTEM)")
-	app := fs.String("app", "", "runner app (default: TAPIS_GAHP_APP_ID, else htcondor-runner-<you>)")
+	system := fs.String("system", "", "execution system (default: the one htcondor-tapis setup made, else TAPIS_GAHP_EXEC_SYSTEM)")
+	app := fs.String("app", "", "runner app (default: the one htcondor-tapis setup made, else TAPIS_GAHP_APP_ID, else htcondor-runner-<you>)")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, `usage: htcondor-tapis verify [flags]
 
@@ -48,13 +48,6 @@ flags:`)
 		v, _ := cfg.Get(name)
 		return strings.TrimSpace(v)
 	}
-	if *system == "" {
-		*system = get("TAPIS_GAHP_EXEC_SYSTEM")
-	}
-	if *app == "" {
-		*app = get("TAPIS_GAHP_APP_ID")
-	}
-
 	c, base, user, _, err := sc.client(ctx)
 	if err != nil {
 		add(setup.Check{Name: "credential", Detail: err.Error(), Fix: "htcondor-tapis login"})
@@ -71,8 +64,25 @@ flags:`)
 	}
 	add(setup.Check{Name: "credential", OK: true, Detail: fmt.Sprintf("%s on %s", user, base)})
 
+	// What to check: the flags, else what setup made for this tenant, else
+	// the HTCondor configuration's defaults.
+	if rec, ok := loadSetupRecord(); ok && strings.TrimRight(rec.BaseURL, "/") == strings.TrimRight(base, "/") {
+		if *system == "" {
+			*system = rec.System
+			if *app == "" {
+				*app = rec.App
+			}
+		}
+	}
 	if *system == "" {
-		add(setup.Check{Name: "system", Detail: "no system named (TAPIS_GAHP_EXEC_SYSTEM is not set)", Fix: "htcondor-tapis verify --system <id>, or set TAPIS_GAHP_EXEC_SYSTEM"})
+		*system = get("TAPIS_GAHP_EXEC_SYSTEM")
+	}
+	if *app == "" {
+		*app = get("TAPIS_GAHP_APP_ID")
+	}
+
+	if *system == "" {
+		add(setup.Check{Name: "system", Detail: "no system named, and htcondor-tapis setup has not been run here", Fix: "htcondor-tapis setup, or htcondor-tapis verify --system <id>"})
 		return report(checks)
 	}
 	for _, ch := range setup.Verify(ctx, c, setup.Options{User: user, System: *system, App: *app}) {
@@ -107,10 +117,10 @@ flags:`)
 	if v := get("TAPIS_GAHP_APP_VERSION"); v != "" && v != runnerapp.Version {
 		mismatch = append(mismatch, "TAPIS_GAHP_APP_VERSION is "+v+", this release registers "+runnerapp.Version)
 	}
+	// The administrator's defaults only matter to jobs that leave out the
+	// +remote_Tapis attributes; a difference is worth knowing, not a failure.
 	if len(mismatch) > 0 {
-		add(setup.Check{Name: "TAPIS_GAHP_* settings", Detail: strings.Join(mismatch, "; "), Fix: "use the settings `htcondor-tapis setup` printed, or per-job +remote_Tapis* attributes"})
-	} else {
-		add(setup.Check{Name: "TAPIS_GAHP_* settings", OK: true, Detail: "match"})
+		fmt.Fprintln(os.Stderr, "note: jobs without +remote_Tapis attributes would use the administrator's defaults:", strings.Join(mismatch, "; "))
 	}
 	for _, w := range blah.IdentityWarnings(cfg.Get) {
 		fmt.Fprintln(os.Stderr, "warning:", w)

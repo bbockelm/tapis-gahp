@@ -41,9 +41,19 @@ type Options struct {
 	Log io.Writer
 }
 
-// Result is what tapis_gahp is configured with.
+// Result is what a job names to run on the system.
 type Result struct {
 	BaseURL, System, App, AppVersion string
+	// Queues are the system's logical queues; DefaultQueue is its default.
+	Queues       []Queue
+	DefaultQueue string
+}
+
+// Queue is a logical queue of the system.
+type Queue struct {
+	Name            string
+	MaxCoresPerNode int
+	MaxMinutes      int
 }
 
 func (o *Options) logf(format string, args ...any) {
@@ -77,7 +87,23 @@ func Run(ctx context.Context, c *tapis.Client, o Options) (*Result, error) {
 	if err := RegisterApp(ctx, c, &o); err != nil {
 		return nil, err
 	}
-	return &Result{BaseURL: c.BaseURL, System: o.System, App: o.App, AppVersion: runnerapp.Version}, nil
+	res := &Result{BaseURL: c.BaseURL, System: o.System, App: o.App, AppVersion: runnerapp.Version}
+	var sys map[string]any
+	if err := c.Call(ctx, http.MethodGet, "/v3/systems/"+url.PathEscape(o.System), nil, &sys); err == nil {
+		res.DefaultQueue, _ = sys["batchDefaultLogicalQueue"].(string)
+		qs, _ := sys["batchLogicalQueues"].([]any)
+		for _, q := range qs {
+			m, _ := q.(map[string]any)
+			name, _ := m["name"].(string)
+			if name == "" {
+				continue
+			}
+			cores, _ := m["maxCoresPerNode"].(float64)
+			mins, _ := m["maxMinutes"].(float64)
+			res.Queues = append(res.Queues, Queue{Name: name, MaxCoresPerNode: int(cores), MaxMinutes: int(mins)})
+		}
+	}
+	return res, nil
 }
 
 func ensureSystem(ctx context.Context, c *tapis.Client, o *Options) error {
