@@ -375,6 +375,9 @@ func (b *Backend) taggedJobs(ctx context.Context, hash string) ([]*tapis.Job, []
 	var jobs []*tapis.Job
 	var ns []*notes
 	for _, s := range found {
+		if !uuidRE.MatchString(s.UUID) {
+			continue
+		}
 		job, err := b.c.GetJob(ctx, s.UUID)
 		if tapis.IsNotFound(err) {
 			continue
