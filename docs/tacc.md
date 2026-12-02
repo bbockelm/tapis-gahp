@@ -1,7 +1,7 @@
 # Running against TACC's Tapis tenant
 
-Step 1 has been run against `tacc.tapis.io`. The rest is the plan for the
-first real job; correct it as you go.
+Steps 1–4 have been run against `tacc.tapis.io` and Stampede3. Steps 5–6
+are the plan for the first real job; correct them as you go.
 
 ## 1. Credential
 
@@ -48,43 +48,68 @@ Your TACC password goes only into TACC's own pages, never into
 
 ## 2. Execution system
 
-List the systems you can use:
+TACC's public systems (`stampede3-tapis`, `frontera-tapis`, `vista-tapis`)
+run only container jobs (`jobRuntimes: SINGULARITY`). The runner app is a
+plain `ZIP` app, so create your own system for the same host. Steps 2–4
+were run against Stampede3 on 2026-12-01; they create records under your
+account only and spend no allocation.
+
+Copy TACC's definition and change three things: a `ZIP` runtime, no
+scheduler profile, and `TMS_KEYS` login (Tapis then gets an SSH key from
+TACC's key service, with no password):
+
+```json
+{
+  "id": "stampede3-<you>",
+  "systemType": "LINUX",
+  "host": "stampede3.tacc.utexas.edu",
+  "port": 22,
+  "defaultAuthnMethod": "TMS_KEYS",
+  "effectiveUserId": "${apiUserId}",
+  "rootDir": "<your $SCRATCH>",
+  "canExec": true,
+  "canRunBatch": true,
+  "jobRuntimes": [{"runtimeType": "ZIP"}],
+  "jobWorkingDir": "HOST_EVAL($SCRATCH)/tapis/${JobUUID}",
+  "batchScheduler": "SLURM",
+  "batchDefaultLogicalQueue": "skx-dev",
+  "batchLogicalQueues": "<copy from GET /v3/systems/stampede3-tapis>"
+}
+```
 
 ```
-curl -s -H "X-Tapis-Token: $(cat ~/.tapis/token)" 'https://tacc.tapis.io/v3/systems?listType=ALL&select=id,host,rootDir,jobWorkingDir,canRunBatch'
+T=$(cat ~/.tapis/token)
+curl -H "X-Tapis-Token: $T" -H 'Content-Type: application/json' --data @system.json \
+  'https://tacc.tapis.io/v3/systems?skipCredentialCheck=true'
+curl -X POST -H "X-Tapis-Token: $T" -H 'Content-Type: application/json' -d '{}' \
+  'https://tacc.tapis.io/v3/systems/credential/stampede3-<you>/user/<you>?createTmsKeys=true'
+curl -H "X-Tapis-Token: $T" 'https://tacc.tapis.io/v3/files/ops/stampede3-<you>/?limit=5'   # proves the login
 ```
 
-The system must have:
-
-- `canExec: true`, `canRunBatch: true` and `batchScheduler: SLURM`;
-- a `ZIP` entry in `jobRuntimes`;
-- credentials registered for you. TACC uses TMS keys; see the Tapis
-  "Systems" docs.
-
-If you create your own system, put `HOST_EVAL($SCRATCH)` in its
-`jobWorkingDir`.
+`createTmsKeys` needs `defaultAuthnMethod: TMS_KEYS`: Tapis verifies the new
+credential with the system's default method, and with `PKI_KEYS` it finds
+no key and discards the TMS one. It also needs `effectiveUserId:
+${apiUserId}` and no login-user mapping. Your account on the machine must
+exist (log in once over SSH).
 
 ## 3. Staging directory
 
-`TAPIS_GAHP_STAGING_DIR` is a Files API path relative to the system's
-`rootDir`, and the Files API does not evaluate `HOST_EVAL`. So:
-
-- With `rootDir = HOST_EVAL($HOME)` (or your home path), the default
-  `htcondor-jobs` works. It means `~/htcondor-jobs`.
-- With `rootDir = /`, give the full path, e.g.
-  `scratch/<group>/<you>/htcondor-jobs`. Scratch is the right place on TACC
-  machines.
+`TAPIS_GAHP_STAGING_DIR` is a Files path relative to the system's `rootDir`.
+With `rootDir` set to your `$SCRATCH`, the default `htcondor-jobs` means
+`$SCRATCH/htcondor-jobs`.
 
 ## 4. The runner app
+
+App ids are unique across the tenant; include your name:
 
 ```
 make app
 deploy/app/register.py --base-url https://tacc.tapis.io --token-file ~/.tapis/token \
-  --exec-system <system> --app-archive bin/htcondor-runner-1.0.tgz
+  --exec-system stampede3-<you> --app-id htcondor-runner-<you> --app-archive bin/htcondor-runner-1.0.tgz
 ```
 
-This uploads the archive to `apps/` on the exec system and creates
-`htcondor-runner` 1.0 (ZIP runtime, BATCH).
+This uploads the archive to `$SCRATCH/apps/` and creates the app (ZIP
+runtime, BATCH), private to you.
 
 ## 5. HTCondor
 
@@ -92,10 +117,10 @@ This uploads the archive to `apps/` on the exec system and creates
 TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
 TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
 TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json
-TAPIS_GAHP_EXEC_SYSTEM = <system>
-TAPIS_GAHP_APP_ID = htcondor-runner
+TAPIS_GAHP_EXEC_SYSTEM = stampede3-<you>
+TAPIS_GAHP_APP_ID = htcondor-runner-<you>
 TAPIS_GAHP_APP_VERSION = 1.0
-TAPIS_GAHP_STAGING_DIR = <from step 3>
+TAPIS_GAHP_STAGING_DIR = htcondor-jobs
 TAPIS_GAHP_LOG = /tmp/tapis_gahp.$ENV(USER).log
 TAPIS_GAHP_DEBUG = true
 ```
@@ -109,8 +134,8 @@ executable = hello.sh
 output = hello.out
 error = hello.err
 log = hello.log
-batch_queue = development
-batch_project = <allocation>
+batch_queue = skx-dev
+batch_project = <charge code, e.g. from /usr/local/etc/taccinfo>
 batch_runtime = 600
 queue
 ```
