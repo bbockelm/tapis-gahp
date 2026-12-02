@@ -2,15 +2,24 @@
 
 `tapis_gahp` runs HTCondor jobs on HPC systems through a
 [Tapis v3](https://tapis.readthedocs.io) tenant. It speaks the blahp's GAHP
-protocol, so a stock HTCondor uses it with configuration only:
+protocol, so a stock HTCondor uses it with configuration only. Jobs use
+`grid_resource = batch tapis`; other `batch` jobs keep using the blahp.
+
+The package (`tapis-gahp`, RPM or DEB from the
+[releases](https://github.com/bbockelm/tapis-gahp/releases)) installs:
+
+- `/usr/libexec/condor/tapis_gahp`, the GAHP, which the gridmanager starts;
+- `htcondor-tapis`, the command users and administrators run: it logs in to
+  the tenant, prepares it (`setup`) and checks it (`verify`);
+- `/etc/condor/config.d/50-tapis-gahp.conf`, which sets `TAPIS_GAHP`.
+
+Getting started on TACC (details in [docs/tacc.md](docs/tacc.md)):
 
 ```
-# condor_config
-TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
-TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
-TAPIS_GAHP_EXEC_SYSTEM = <your exec system>
-TAPIS_GAHP_APP_ID = htcondor-runner
-TAPIS_GAHP_USE_CREDD = true      # each user runs `tapis-gahp login --credd` once
+htcondor-tapis create-client --base-url https://tacc.tapis.io   # once
+htcondor-tapis login                                            # approve in a browser
+htcondor-tapis setup --from stampede3-tapis --root $SCRATCH     # prints the HTCondor settings
+htcondor-tapis verify
 ```
 
 ```
@@ -23,38 +32,35 @@ transfer_output_files = results
 output = job.out
 error = job.err
 log = job.log
+batch_queue = skx-dev
+batch_project = <allocation>
++remote_RequestCpus = 48
 queue
 ```
 
-The Tapis side needs an execution system that runs plain jobs, your SSH
-credential on it, and the runner app. `tapis-gahp setup` makes all three:
+`htcondor-tapis` never asks for a password: logins go through the tenant's
+own web pages.
 
-```
-tapis-gahp login                                  # approve in a browser
-tapis-gahp setup --from stampede3-tapis --root $SCRATCH
-```
-
-- [docs/admin.md](docs/admin.md): installing and configuring it, and the
-  credential modes (credd, file, delegated access tokens).
-- [docs/tacc.md](docs/tacc.md): setting up against TACC.
+- [docs/admin.md](docs/admin.md): installing and configuring it, credential
+  modes (credd, file, delegated access tokens), per-job settings,
+  operations.
+- [docs/tacc.md](docs/tacc.md): from nothing to a job on Stampede3.
 - [DESIGN.md](DESIGN.md): how it works, and what is done and not done.
-
-`tapis-gahp` creates and refreshes users' Tapis credentials and prepares the
-tenant. It never asks for a password: logins go through the tenant's own
-web pages.
 
 ## Development
 
 ```
-make build     # bin/tapis_gahp, bin/tapis-gahp, bin/minitapis
+make build     # bin/tapis_gahp, bin/htcondor-tapis, bin/minitapis
 make race      # all tests with the race detector
 make e2e       # stock HTCondor in docker -> tapis_gahp -> minitapis
+make packages  # RPM and DEB in dist/ (nfpm; see the Makefile)
 ```
 
 `make race` includes `test/condor`, which starts a mini HTCondor pool
 (golang-htcondor's test harness) with a credd and the gridmanager, and runs
 jobs through the built `tapis_gahp` against minitapis, an in-process mock of
-Tapis. It skips when HTCondor's binaries are not on `PATH`.
+Tapis. It skips when HTCondor's binaries are not on `PATH`. `test/live` runs
+one real job against a real tenant when asked (see its package comment).
 
 The GAHP protocol library is
 [golang-gahp](https://github.com/bbockelm/golang-gahp).

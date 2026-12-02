@@ -80,16 +80,23 @@ The `Server` also has test helpers:
 | `ApproveDeviceCode(userCode, username, ttlDays)` | enter and approve a device login as `username`; `ttlDays <= 0` keeps 30 days |
 | `DenyDeviceCode(userCode)` | refuse a device login (a minitapis stand-in, see below) |
 | `TenantConfig()`, `SetTenantConfig(tc)` | read or change grant types and token TTLs at run time |
+| `CreateSystemJSON`, `CreateAppJSON`, `PutFile`, `DeleteFile`, `BuildZip`, `AddUser` | seed or change state directly |
+| `SubmitJobJSON(user, body)`, `GetJob(uuid)` | submit and inspect jobs without HTTP |
+| `SystemRoot(id)`, `HostPath(host, path)`, `DataDir()` | find the real files behind a system or host path |
+| `InjectFault(Fault{PathPrefix, Method, Count, Status, Body, Delay, Header})`, `ClearFaults()` | the next `Count` matching requests get `Status`, with the given `Body` or a Java-style error envelope, and `Header` (e.g. `Retry-After` on a 429) |
+| `BlockJob(uuid, d)` | at the job's next state transition (or right away while it is RUNNING), move it to `BLOCKED` for `d`, then resume the status it was in |
 
 `Config.Now` replaces the clock for token, device-code and authorization-code issue and expiry, so a
 test can expire tokens by moving its clock forward. `Config.TokenTTL`, `RefreshTTL`,
 `AllowableGrantTypes`, `DeviceCodeTTL`, `DeviceTokenTTL`, `AuthorizationCodeTTL` and `AuthorizeUser`
 set the OAuth2 behavior below.
-| `CreateSystemJSON`, `CreateAppJSON`, `PutFile`, `BuildZip`, `AddUser` | seed state directly |
-| `SubmitJobJSON(user, body)`, `GetJob(uuid)` | submit and inspect jobs without HTTP |
-| `SystemRoot(id)`, `HostPath(host, path)`, `DataDir()` | find the real files behind a system or host path |
-| `InjectFault(Fault{PathPrefix, Method, Count, Status, Body, Delay})`, `ClearFaults()` | the next `Count` matching requests get `Status`, with the given `Body` or a Java-style error envelope |
-| `BlockJob(uuid, d)` | at the job's next state transition (or right away while it is RUNNING), move it to `BLOCKED` for `d`, then resume the status it was in |
+
+`Config.RequireCredentials` makes the Files API refuse a system (`401 SSH_POOL_MISSING_CREDENTIALS`)
+until the user has a credential for it. `POST /v3/systems/credential/{id}/user/{user}?createTmsKeys=true`
+creates one, as `CredUtils.createCredentialForUser` does: the system must be `LINUX` with
+`effectiveUserId: ${apiUserId}`, and the new keys are checked with the system's
+`defaultAuthnMethod`, so only a `TMS_KEYS` system keeps them (a `PKI_KEYS` one gets
+`SYSAPI_CRED_VALID_FAIL`, as at TACC). Only `createTmsKeys=true` credentials are supported.
 
 ## Seed config
 

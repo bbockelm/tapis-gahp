@@ -92,3 +92,37 @@ func TestSetupExplainsAFailedCredential(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestVerify(t *testing.T) {
+	tn, c := tenant(t)
+	o := setup.Options{User: "alice", System: "bighpc-alice", RootDir: "/scratch/0001/alice"}
+	failed := func(cs []setup.Check) []string {
+		var names []string
+		for _, ch := range cs {
+			if !ch.OK {
+				names = append(names, ch.Name+": "+ch.Detail+" -> "+ch.Fix)
+			}
+		}
+		return names
+	}
+	// Nothing set up yet: the system is missing, and verification says how
+	// to make it.
+	cs := setup.Verify(context.Background(), c, o)
+	if len(cs) != 1 || cs[0].OK || !strings.Contains(cs[0].Fix, "htcondor-tapis setup") {
+		t.Fatalf("before setup: %+v", cs)
+	}
+	if _, err := setup.Run(context.Background(), c, setup.Options{User: "alice", From: "bighpc-tapis", RootDir: o.RootDir}); err != nil {
+		t.Fatal(err)
+	}
+	if f := failed(setup.Verify(context.Background(), c, o)); len(f) != 0 {
+		t.Fatalf("after setup: %v", f)
+	}
+	// A deleted archive is caught.
+	if err := tn.DeleteFile("bighpc-alice", "apps/htcondor-runner-alice-"+runnerapp.Version+".tgz"); err != nil {
+		t.Fatal(err)
+	}
+	f := failed(setup.Verify(context.Background(), c, o))
+	if len(f) != 1 || !strings.Contains(f[0], "archive") || !strings.Contains(f[0], "app register") {
+		t.Fatalf("missing archive: %v", f)
+	}
+}

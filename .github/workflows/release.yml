@@ -55,8 +55,8 @@ jobs:
           mkdir -p artifacts
           name="tapis-gahp-${VERSION}-linux-${ARCH}"
           cp "dist/tapis_gahp-linux-${ARCH}" tapis_gahp
-          cp "dist/tapis-gahp-linux-${ARCH}" tapis-gahp
-          tar -czf "artifacts/${name}.tar.gz" tapis_gahp tapis-gahp packaging/50-tapis-gahp.conf LICENSE README.md docs/admin.md docs/tacc.md
+          cp "dist/htcondor-tapis-linux-${ARCH}" htcondor-tapis
+          tar -czf "artifacts/${name}.tar.gz" tapis_gahp htcondor-tapis packaging/50-tapis-gahp.conf LICENSE README.md docs/admin.md docs/tacc.md
           cp dist/*.rpm dist/*.deb artifacts/
           (cd artifacts && for f in *; do sha256sum "$f" > "$f.sha256"; done)
           ls -l artifacts
@@ -70,7 +70,7 @@ jobs:
           got="$(dist/tapis_gahp-linux-amd64 --version)"
           test "$got" = "tapis_gahp ${VERSION}" || { echo "version: $got"; exit 1; }
           printf 'COMMANDS\nQUIT\n' | dist/tapis_gahp-linux-amd64 --no-condor-config | grep -q BLAH_JOB_SUBMIT
-          dist/tapis-gahp-linux-amd64 help 2>&1 | grep -q setup
+          dist/htcondor-tapis-linux-amd64 help 2>&1 | grep -q setup
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

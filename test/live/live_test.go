@@ -11,7 +11,7 @@
 //	TAPIS_LIVE_CPUS=48 \
 //	go test -v -timeout 3h ./test/live
 //
-// The credential is ~/.tapis/credential.json (tapis-gahp login), or
+// The credential is ~/.tapis/credential.json (htcondor-tapis login), or
 // TAPIS_LIVE_CREDENTIAL_FILE. Setup: docs/tacc.md.
 package live
 

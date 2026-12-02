@@ -5,5 +5,5 @@ COPY test/e2e/condor/50-tapis.conf /etc/condor/config.d/50-tapis.conf
 COPY test/e2e/condor/tapis-password /etc/condor/tapis-password
 COPY test/e2e/jobs /home/submituser/e2e
 COPY test/e2e/inside.sh /usr/local/bin/e2e-inside.sh
-COPY bin/linux/tapis-gahp /usr/bin/tapis-gahp
+COPY bin/linux/htcondor-tapis /usr/bin/htcondor-tapis
 RUN chmod 0644 /etc/condor/tapis-password && chown -R submituser: /home/submituser/e2e

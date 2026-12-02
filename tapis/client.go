@@ -396,6 +396,9 @@ type App struct {
 	Runtime        string `json:"runtime"`
 	ContainerImage string `json:"containerImage"`
 	Enabled        bool   `json:"enabled"`
+	JobAttributes  struct {
+		ExecSystemID string `json:"execSystemId"`
+	} `json:"jobAttributes"`
 }
 
 // GetApp fetches an app; an empty version means the latest.

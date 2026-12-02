@@ -52,7 +52,7 @@ func (s *setupClient) client(ctx context.Context) (*tapis.Client, string, string
 	}
 	b, err := st.Load(ctx)
 	if err != nil {
-		return nil, "", "", "", fmt.Errorf("%w (run `tapis-gahp login` first)", err)
+		return nil, "", "", "", fmt.Errorf("%w (run `htcondor-tapis login` first)", err)
 	}
 	base := b.BaseURL
 	if *s.baseURL != "" && strings.TrimRight(*s.baseURL, "/") != strings.TrimRight(base, "/") {
@@ -83,15 +83,15 @@ func setupCmd(ctx context.Context, args []string) error {
 	queue := fs.String("queue", "", "default logical queue (default: the copied system's)")
 	app := fs.String("app", "", "runner app id (default htcondor-runner-<you>)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, `usage: tapis-gahp setup --from SYSTEM --root DIR [flags]
+		fmt.Fprintln(os.Stderr, `usage: htcondor-tapis setup --from SYSTEM --root DIR [flags]
 
 Prepares a Tapis tenant for tapis_gahp, for you: an execution system that
 runs plain (non-container) jobs, copied from SYSTEM; your SSH credential on
 it, from TACC's key service; and the runner app. Steps already done are
-left alone, so it can be run again. Log in once first (tapis-gahp login),
+left alone, so it can be run again. Log in once first (htcondor-tapis login),
 and log in to the host once over SSH so your account exists.
 
-  tapis-gahp setup --from stampede3-tapis --root $SCRATCH
+  htcondor-tapis setup --from stampede3-tapis --root $SCRATCH
 
 flags:`)
 		fs.PrintDefaults()
@@ -131,7 +131,7 @@ TAPIS_GAHP_STAGING_DIR = htcondor-jobs
 
 func appCmd(ctx context.Context, args []string) error {
 	if len(args) == 0 || args[0] != "register" {
-		return errors.New("usage: tapis-gahp app register --system SYSTEM [--app ID]")
+		return errors.New("usage: htcondor-tapis app register --system SYSTEM [--app ID]")
 	}
 	fs := flag.NewFlagSet("app register", flag.ExitOnError)
 	sc := addSetupClientFlags(fs)

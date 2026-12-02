@@ -471,6 +471,20 @@ func (s *Server) PutFile(systemID, p string, data []byte, mode fs.FileMode) erro
 	return root.Chmod(rel, mode)
 }
 
+// DeleteFile removes one file from a system (test helper).
+func (s *Server) DeleteFile(systemID, p string) error {
+	sys, ok := s.lookupSystem(systemID)
+	if !ok {
+		return fmt.Errorf("minitapis: no system %q", systemID)
+	}
+	root, err := openRoot(sys)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.Remove(tapisRelPath(p))
+}
+
 // POST /v3/files/ops/{sys} {"path": "a/b/c"}
 func (s *Server) handleFilesMkdir(w http.ResponseWriter, r *http.Request) {
 	sys, ok := s.filesSystem(w, r)

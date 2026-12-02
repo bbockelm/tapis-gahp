@@ -9,13 +9,13 @@ all: build
 
 build:
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/tapis_gahp ./cmd/tapis_gahp
-	$(GO) build -ldflags "$(LDFLAGS)" -o bin/tapis-gahp ./cmd/tapis-gahp
+	$(GO) build -ldflags "$(LDFLAGS)" -o bin/htcondor-tapis ./cmd/htcondor-tapis
 	$(GO) build -o bin/minitapis ./cmd/minitapis
 
 # Static Linux binaries for the e2e containers.
 linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) $(GO) build -ldflags "$(LDFLAGS)" -o bin/linux/tapis_gahp ./cmd/tapis_gahp
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) $(GO) build -ldflags "$(LDFLAGS)" -o bin/linux/tapis-gahp ./cmd/tapis-gahp
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) $(GO) build -ldflags "$(LDFLAGS)" -o bin/linux/htcondor-tapis ./cmd/htcondor-tapis
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) $(GO) build -o bin/linux/minitapis ./cmd/minitapis
 
 vet:
@@ -38,7 +38,7 @@ build-release:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(PKG_ARCH) $(GO) build -trimpath \
 		-ldflags "-s -w $(LDFLAGS)" -o dist/tapis_gahp-linux-$(PKG_ARCH) ./cmd/tapis_gahp
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(PKG_ARCH) $(GO) build -trimpath \
-		-ldflags "-s -w $(LDFLAGS)" -o dist/tapis-gahp-linux-$(PKG_ARCH) ./cmd/tapis-gahp
+		-ldflags "-s -w $(LDFLAGS)" -o dist/htcondor-tapis-linux-$(PKG_ARCH) ./cmd/htcondor-tapis
 
 # `make rpm`/`make deb` package the build-release binaries. nfpm is the
 # version pinned in .github/tools:
@@ -56,7 +56,7 @@ define package
 	@test -f dist/tapis_gahp-linux-$(PKG_ARCH) || { echo "no dist/tapis_gahp-linux-$(PKG_ARCH); run make build-release PKG_ARCH=$(PKG_ARCH)"; exit 1; }
 	@rm -rf $(PKG_STAGE) && mkdir -p $(PKG_STAGE) $(PKG_DIR)
 	@cp dist/tapis_gahp-linux-$(PKG_ARCH) $(PKG_STAGE)/tapis_gahp
-	@cp dist/tapis-gahp-linux-$(PKG_ARCH) $(PKG_STAGE)/tapis-gahp
+	@cp dist/htcondor-tapis-linux-$(PKG_ARCH) $(PKG_STAGE)/htcondor-tapis
 	set -- $$(packaging/rpm-version.sh "$(VERSION)"); \
 	PKG_VERSION=$$1 PKG_RELEASE=$$2 PKG_ARCH=$(PKG_ARCH) \
 	PKG_MAINTAINER="$(PKG_MAINTAINER)" PKG_VENDOR="$(PKG_VENDOR)" \

@@ -39,14 +39,14 @@ condor_submit -> schedd -> condor_gridmanager (one per user)
   - a Tapis execution system with `canRunBatch: true`, `batchScheduler:
     SLURM`, a `ZIP` job runtime, and the user's login registered (at TACC,
     TMS keys);
-  - the runner app, registered by `tapis-gahp setup` (or
-    `tapis-gahp app register`), visible to the user.
+  - the runner app, registered by `htcondor-tapis setup` (or
+    `htcondor-tapis app register`), visible to the user.
 
 ## Install
 
 From a release (`v0.1.0` and later), install the RPM or DEB for your
 architecture from <https://github.com/bbockelm/tapis-gahp/releases>. It
-installs `/usr/libexec/condor/tapis_gahp`, `/usr/bin/tapis-gahp` and
+installs `/usr/libexec/condor/tapis_gahp`, `/usr/bin/htcondor-tapis` and
 `/etc/condor/config.d/50-tapis-gahp.conf`, which sets `TAPIS_GAHP`. Setting
 it routes only `grid_resource = batch tapis` jobs; other `batch` jobs keep
 using the blahp.
@@ -54,38 +54,46 @@ using the blahp.
 From source:
 
 ```
-make build          # bin/tapis_gahp, bin/tapis-gahp
+make build          # bin/tapis_gahp, bin/htcondor-tapis
 install -m 0755 bin/tapis_gahp  /usr/libexec/condor/tapis_gahp
-install -m 0755 bin/tapis-gahp /usr/bin/tapis-gahp
+install -m 0755 bin/htcondor-tapis /usr/bin/htcondor-tapis
 ```
 
 Each user (or the factory operator, per frontend identity) prepares the
 tenant once, after logging in. On TACC:
 
 ```
-tapis-gahp login
-tapis-gahp setup --from stampede3-tapis --root $SCRATCH
+htcondor-tapis login
+htcondor-tapis setup --from stampede3-tapis --root $SCRATCH
 ```
 
 `setup` creates an execution system that runs plain jobs (a copy of the
 public one, with the `ZIP` runtime and TMS SSH keys), the user's SSH
 credential on it, and the runner app, and prints the HTCondor settings to
-use. Steps already done are left alone. See [tacc.md](tacc.md).
+use. Steps already done are left alone. `htcondor-tapis verify` then checks
+all of it, changing nothing. See [tacc.md](tacc.md).
 
 ## Configure HTCondor
 
+The package's `50-tapis-gahp.conf` sets `TAPIS_GAHP`. Add the rest, as
+`htcondor-tapis setup` printed it, in a file of your own:
+
 ```
-# /etc/condor/config.d/50-tapis.conf
-TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
+# /etc/condor/config.d/60-tapis.conf
 TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
-TAPIS_GAHP_EXEC_SYSTEM = <default execution system>
-TAPIS_GAHP_APP_ID = htcondor-runner
+TAPIS_GAHP_EXEC_SYSTEM = stampede3-<user>
+TAPIS_GAHP_APP_ID = htcondor-runner-<user>
 TAPIS_GAHP_APP_VERSION = 1.0
 TAPIS_GAHP_STAGING_DIR = htcondor-jobs      # relative to the system's rootDir
 
 # Credentials: pick one mode, below.
 TAPIS_GAHP_USE_CREDD = true
 ```
+
+A system and app belong to the Tapis user who made them. On an access point
+with several users, each has their own: leave `TAPIS_GAHP_EXEC_SYSTEM` and
+`TAPIS_GAHP_APP_ID` unset and have jobs name theirs
+(`+remote_TapisExecSystemId`, `+remote_TapisAppId`).
 
 `condor_reconfig` is enough; running GAHPs pick up changes when the
 gridmanager restarts them.
@@ -140,7 +148,7 @@ same name.
 | `TAPIS_GAHP_BASE_URL` | | Tenant URL |
 | `TAPIS_GAHP_USE_CREDD` | false | Read each user's credential from the credd |
 | `TAPIS_GAHP_CREDD_SERVICE` | `tapisgahp` | credd service name of the credential |
-| `TAPIS_GAHP_CREDENTIAL_FILE` | | A `tapis-gahp` credential file; the GAHP refreshes it |
+| `TAPIS_GAHP_CREDENTIAL_FILE` | | An `htcondor-tapis` credential file; the GAHP refreshes it |
 | `TAPIS_GAHP_TOKEN_FILE` | | A file holding an access token, re-read when it changes |
 | `TAPIS_GAHP_USERNAME`, `TAPIS_GAHP_PASSWORD_FILE` | | Password grant, for service accounts only |
 | `TAPIS_GAHP_EXEC_SYSTEM` | | Default execution system |
@@ -161,13 +169,13 @@ same name.
 A Tapis access token carries the user's whole Tapis identity; it has no
 scopes. It lasts a few hours. Long-running use needs a refresh token, which
 lasts much longer and must be guarded like a password. Users obtain one with
-`tapis-gahp`, which never asks for their password: it uses the tenant's own
+`htcondor-tapis`, which never asks for their password: it uses the tenant's own
 login pages.
 
 Once per user:
 
 ```
-tapis-gahp create-client --base-url https://tacc.tapis.io
+htcondor-tapis create-client --base-url https://tacc.tapis.io
 ```
 
 This asks for an access token copied from the tenant's token page
@@ -183,8 +191,8 @@ TAPIS_GAHP_USE_CREDD = true
 Each user stores a credential once:
 
 ```
-tapis-gahp login --credd     # approve the login in a browser
-tapis-gahp show --credd
+htcondor-tapis login --credd     # approve the login in a browser
+htcondor-tapis show --credd
 ```
 
 The credd keeps it as `$(SEC_CREDENTIAL_DIRECTORY_OAUTH)/<user>/tapisgahp.use`,
@@ -199,7 +207,7 @@ the refreshed copy back.
   `SEC_CREDENTIAL_SWEEP_DELAY` (for example to `2592000`, 30 days).
 - **A job submitted without a stored credential is held** with the reason
   `no Tapis credential in the credd (service tapisgahp); store one with
-  tapis-gahp login --credd`. After logging in, the user releases it with
+  htcondor-tapis login --credd`. After logging in, the user releases it with
   `condor_release`.
 - **Keep the credential off execute nodes.** A vanilla job with
   `use_oauth_services = tapisgahp` would have the credential copied into
@@ -213,7 +221,7 @@ the refreshed copy back.
 
 - The service name `tapisgahp` is chosen not to collide with an OAuth
   credmon provider. Change it with `TAPIS_GAHP_CREDD_SERVICE` (and
-  `--credd-service` for `tapis-gahp`, which also reads the setting from
+  `--credd-service` for `htcondor-tapis`, which also reads the setting from
   the configuration).
 - No credmon is involved; the credential is stored with `NeedRefresh =
   false`, so a running OAuth credmon leaves it alone.
@@ -224,9 +232,9 @@ the refreshed copy back.
 TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json
 ```
 
-The user runs `tapis-gahp login`, which writes the credential to
+The user runs `htcondor-tapis login`, which writes the credential to
 `~/.tapis/credential.json`, mode 0600. The GAHP refreshes it in place.
-Several GAHPs and `tapis-gahp` can share the file; refreshes are serialized
+Several GAHPs and `htcondor-tapis` can share the file; refreshes are serialized
 with a lock file beside it. The refresh token sits on disk as the user.
 
 ### Access-token mode (delegation)
@@ -235,7 +243,7 @@ When the refresh token must stay elsewhere, such as a GlideinWMS frontend
 providing credentials to a factory's AP, run on the holding host:
 
 ```
-tapis-gahp refresh --daemon --access-token-out /path/to/token
+htcondor-tapis refresh --daemon --access-token-out /path/to/token
 ```
 
 Ship the token file to the AP, then either set `TAPIS_GAHP_TOKEN_FILE` or
@@ -248,14 +256,14 @@ AP.
 `+remote_TapisTokenFile = "/abs/path"` names a credential file or an
 access-token file for one job, overriding the GAHP-wide setting.
 `+remote_TapisCreddHandle = "<handle>"` names a credential kept in the
-credd, stored with `tapis-gahp login --credd --credd-handle <handle>`.
+credd, stored with `htcondor-tapis login --credd --credd-handle <handle>`.
 Without a GAHP-wide credential, every job must set one of them.
 
 ## GlideinWMS factories
 
 A factory submits for many frontends, each with its own tenant, allocation
 and credential, through one GAHP per factory user and schedd. Configure the
-GAHP only, and put everything else on the entry:
+GAHP only, and put everything else on the entry.
 
 ```
 # condor_config on the factory
@@ -263,11 +271,13 @@ TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
 TAPIS_GAHP_STATE_DIR = /var/lib/gwms-factory/tapis_gahp
 ```
 
-Store each frontend's credential in the credd under a handle, as the
-factory user:
+For each frontend's Tapis identity, as the factory user, store its
+credential in the credd under a handle and prepare its system and app:
 
 ```
-tapis-gahp login --credd --credd-handle frontend_osg --base-url https://tacc.tapis.io
+htcondor-tapis login  --credd --credd-handle frontend_osg --base-url https://tacc.tapis.io
+htcondor-tapis setup  --credd --credd-handle frontend_osg --from stampede3-tapis --root <its $SCRATCH>
+htcondor-tapis verify --credd --credd-handle frontend_osg --system stampede3-<identity>
 ```
 
 and set the job attributes per entry (in the entry's submit attributes):
@@ -275,14 +285,14 @@ and set the job attributes per entry (in the entry's submit attributes):
 ```
 +remote_TapisBaseUrl      = "https://tacc.tapis.io"
 +remote_TapisCreddHandle  = "frontend_osg"
-+remote_TapisExecSystemId = "stampede3-osg"
-+remote_TapisAppId        = "htcondor-runner"
-+remote_TapisStagingDir   = "scratch/12345/osgfact/htcondor-jobs"
++remote_TapisExecSystemId = "stampede3-<identity>"
++remote_TapisAppId        = "htcondor-runner-<identity>"
 batch_queue   = skx
 batch_project = <allocation>
++remote_RequestCpus = 48
 ```
 
-A job whose handle holds no credential is held, with the `tapis-gahp`
+A job whose handle holds no credential is held, with the `htcondor-tapis`
 command that stores it in the hold reason.
 
 Many GAHPs may submit to the same tenant. Each job carries the
@@ -292,6 +302,9 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
 
 ## Operations
 
+- **Diagnosing.** `htcondor-tapis verify`, run as the user, checks the
+  credential, the system, Tapis's login to it, the app and the HTCondor
+  settings, and says how to fix each failure.
 - **Logs.** The gridmanager log (`GridmanagerLog.<user>`) records each GAHP
   command and reply. Set `TAPIS_GAHP_LOG = /var/log/condor/TapisGahpLog.$ENV(USER)`
   and `TAPIS_GAHP_DEBUG = true` for the GAHP's own log.

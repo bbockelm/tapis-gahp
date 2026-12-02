@@ -1,14 +1,15 @@
-// Command tapis-gahp is the user's tool for tapis_gahp: it keeps a
+// Command htcondor-tapis is the user's tool for tapis_gahp: it keeps a
 // refreshable Tapis credential, and prepares a tenant for tapis_gahp.
 //
-//	tapis-gahp create-client --base-url URL   # once: paste a token from URL/v3/oauth2/webapp
-//	tapis-gahp login                          # device flow with the saved client
-//	tapis-gahp login --credd [--credd-handle H]  # keep the credential in the HTCondor credd
-//	tapis-gahp setup --from stampede3-tapis --root $SCRATCH   # system, SSH credential, app
-//	tapis-gahp app register --system ID       # just the runner app
-//	tapis-gahp refresh --access-token-out /path/token [--daemon]
-//	tapis-gahp show
-//	tapis-gahp revoke
+//	htcondor-tapis create-client --base-url URL   # once: paste a token from URL/v3/oauth2/webapp
+//	htcondor-tapis login                          # device flow with the saved client
+//	htcondor-tapis login --credd [--credd-handle H]  # keep the credential in the HTCondor credd
+//	htcondor-tapis setup --from stampede3-tapis --root $SCRATCH   # system, SSH credential, app
+//	htcondor-tapis app register --system ID       # just the runner app
+//	htcondor-tapis verify                         # check it all, change nothing
+//	htcondor-tapis refresh --access-token-out /path/token [--daemon]
+//	htcondor-tapis show
+//	htcondor-tapis revoke
 //
 // The credential bundle (client, refresh token, access token) defaults to
 // ~/.tapis/credential.json, mode 0600. tapis_gahp (the GAHP itself, in
@@ -42,7 +43,7 @@ import (
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: tapis-gahp <command> [flags]
+	fmt.Fprintln(os.Stderr, `usage: htcondor-tapis <command> [flags]
 
 commands:
   create-client  create an OAuth client, using an access token from the
@@ -53,11 +54,12 @@ commands:
   setup          prepare the tenant: an execution system for plain jobs,
                  your SSH credential on it, and the runner app
   app register   register the runner app on a system
+  verify         check, changing nothing, that tapis_gahp can run your jobs
   refresh        refresh the credential and write the access token
   show           show the credential's identity and expiry (no secrets)
   revoke         revoke the credential's tokens and delete it
 
-Run "tapis-gahp <command> -h" for flags.`)
+Run "htcondor-tapis <command> -h" for flags.`)
 }
 
 func main() {
@@ -85,6 +87,8 @@ func main() {
 		err = setupCmd(ctx, os.Args[2:])
 	case "app":
 		err = appCmd(ctx, os.Args[2:])
+	case "verify":
+		err = verifyCmd(ctx, os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -93,7 +97,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tapis-gahp:", err)
+		fmt.Fprintln(os.Stderr, "htcondor-tapis:", err)
 		os.Exit(1)
 	}
 }
@@ -192,7 +196,7 @@ func createClient(ctx context.Context, args []string) error {
 		return errors.New("no access token given")
 	}
 	cl, err := tapis.New(*base, tapis.StaticToken(tok)).CreateClient(ctx, tapis.OAuthClient{
-		DisplayName: "tapis-gahp", Description: "Created by tapis-gahp for HTCondor",
+		DisplayName: "htcondor-tapis", Description: "Created by htcondor-tapis for HTCondor",
 	})
 	if err != nil {
 		return err
@@ -318,7 +322,7 @@ func refresh(ctx context.Context, args []string) error {
 	}
 	for {
 		if err := once(); err != nil {
-			fmt.Fprintln(os.Stderr, "tapis-gahp:", time.Now().Format(time.RFC3339), err)
+			fmt.Fprintln(os.Stderr, "htcondor-tapis:", time.Now().Format(time.RFC3339), err)
 			if errors.Is(err, tapiscred.ErrRefreshExpired) {
 				return err
 			}

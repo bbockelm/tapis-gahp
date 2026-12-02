@@ -71,7 +71,7 @@ func (s *Store) describe() string {
 
 // loginCommand is the command that stores this credential.
 func (s *Store) loginCommand() string {
-	cmd := "tapis-gahp login --credd"
+	cmd := "htcondor-tapis login --credd"
 	if s.service() != DefaultService {
 		cmd += " --credd-service " + s.service()
 	}

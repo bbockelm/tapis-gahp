@@ -7,9 +7,9 @@
 //	TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
 //	TAPIS_GAHP_EXEC_SYSTEM = frontera
 //	TAPIS_GAHP_APP_ID = htcondor-runner
-//	TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json  # from tapis-gahp login
+//	TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json  # from htcondor-tapis login
 //	# or, to keep each user's credential in the credd rather than in a file:
-//	TAPIS_GAHP_USE_CREDD = true                                     # from tapis-gahp login --credd
+//	TAPIS_GAHP_USE_CREDD = true                                     # from htcondor-tapis login --credd
 //
 //	# submit file
 //	universe = grid
@@ -89,9 +89,9 @@ func (s *settings) integer(name string, def int) int {
 
 var knobs = []struct{ name, help string }{
 	{"TAPIS_GAHP_BASE_URL", "Tapis tenant URL, e.g. https://tacc.tapis.io"},
-	{"TAPIS_GAHP_CREDENTIAL_FILE", "tapis-gahp credential bundle; the GAHP refreshes it"},
+	{"TAPIS_GAHP_CREDENTIAL_FILE", "htcondor-tapis credential bundle; the GAHP refreshes it"},
 	{"TAPIS_GAHP_TOKEN_FILE", "file holding a Tapis JWT; re-read when it changes"},
-	{"TAPIS_GAHP_USE_CREDD", "read each user's credential from the HTCondor credd (stored there by tapis-gahp login --credd); the GAHP refreshes it in place"},
+	{"TAPIS_GAHP_USE_CREDD", "read each user's credential from the HTCondor credd (stored there by htcondor-tapis login --credd); the GAHP refreshes it in place"},
 	{"TAPIS_GAHP_CREDD_SERVICE", "credd service name of the credential (default " + credd.DefaultService + ")"},
 	{"TAPIS_GAHP_USERNAME", "Tapis username, for the password grant"},
 	{"TAPIS_GAHP_PASSWORD_FILE", "file holding the Tapis password"},

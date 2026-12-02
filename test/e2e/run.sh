@@ -18,6 +18,6 @@ trap '[ "${KEEP:-}" ] || compose down -v --remove-orphans >/dev/null 2>&1' EXIT
 compose down -v --remove-orphans >/dev/null 2>&1 || true
 compose build
 compose up -d --wait
-compose exec -T condor tapis-gahp setup --host localhost --root /hpc --system hpc --app htcondor-runner \
+compose exec -T condor htcondor-tapis setup --host localhost --root /hpc --system hpc --app htcondor-runner \
 	--base-url http://minitapis:8080 --username testuser --password-file /etc/condor/tapis-password
 compose exec -T condor /usr/local/bin/e2e-inside.sh

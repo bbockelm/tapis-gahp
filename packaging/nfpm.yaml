@@ -14,7 +14,7 @@ description: |
   condor_gridmanager sends `grid_resource = batch tapis` jobs to
   tapis_gahp, which stages each job's files, submits it with the Tapis
   Jobs API to an HPC system's batch scheduler, and brings the outputs back.
-  tapis-gahp (the command) logs users in and prepares the tenant.
+  htcondor-tapis (the command) logs users in and prepares the tenant.
 vendor: ${PKG_VENDOR}
 homepage: https://github.com/bbockelm/tapis-gahp
 license: Apache-2.0
@@ -32,8 +32,8 @@ contents:
     file_info:
       mode: 0755
 
-  - src: packaging/staging/tapis-gahp
-    dst: /usr/bin/tapis-gahp
+  - src: packaging/staging/htcondor-tapis
+    dst: /usr/bin/htcondor-tapis
     file_info:
       mode: 0755
 

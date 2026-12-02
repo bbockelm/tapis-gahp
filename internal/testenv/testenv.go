@@ -49,7 +49,7 @@ func New(t testing.TB, cfg minitapis.Config) *Tenant {
 		"batchLogicalQueues":[{"name":"normal","hpcQueueName":"normal"}],"batchDefaultLogicalQueue":"normal"}`)); err != nil {
 		t.Fatal(err)
 	}
-	// The real app archive, as tapis-gahp setup registers it.
+	// The real app archive, as htcondor-tapis setup registers it.
 	if err := mt.PutFile("hpc", "apps/runner.tgz", runnerapp.Archive(), 0o644); err != nil {
 		t.Fatal(err)
 	}
