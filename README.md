@@ -80,6 +80,8 @@ own web pages.
   modes (credd, file, delegated access tokens), per-job settings,
   operations.
 - [docs/tacc.md](docs/tacc.md): from nothing to a job on Stampede3.
+- [docs/glideinwms.md](docs/glideinwms.md): GlideinWMS glideins at TACC,
+  through an HTCondor-CE.
 - [DESIGN.md](DESIGN.md): how it works, and what is done and not done.
 
 ## Development
@@ -88,6 +90,7 @@ own web pages.
 make build     # bin/tapis_gahp, bin/htcondor-tapis, bin/minitapis
 make race      # all tests with the race detector
 make e2e       # stock HTCondor in docker -> tapis_gahp -> minitapis
+make e2e-glideinwms  # GlideinWMS factory and frontend -> HTCondor-CE -> tapis_gahp (slow)
 make packages  # RPM and DEB in dist/ (nfpm; see the Makefile)
 ```
 

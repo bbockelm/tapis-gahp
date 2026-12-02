@@ -622,3 +622,27 @@ func TestOverloadPausesTheTenant(t *testing.T) {
 	_ = oid
 	b.Cancel(context.Background(), id)
 }
+
+// The job directory is owner-only before inputs arrive, whatever the
+// account's umask makes of the upload.
+func TestJobDirectoryIsOwnerOnly(t *testing.T) {
+	e := newEnv(t)
+	c := gahp(t, e.backend(t.TempDir()))
+	id, err := c.Submit(context.Background(), submitAd(t, t.TempDir(), `Cmd = "/bin/sleep"; StageCmd = false; Arguments = "300"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Cancel(context.Background(), id) })
+	root, _ := e.mt.SystemRoot("hpc")
+	ents, err := os.ReadDir(filepath.Join(root, "htcondor-jobs"))
+	if err != nil || len(ents) != 1 {
+		t.Fatalf("job directories: %v, %v", ents, err)
+	}
+	info, err := ents[0].Info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("job directory mode %v, want 0700", got)
+	}
+}

@@ -66,7 +66,7 @@ func TestParse(t *testing.T) {
 			t.Errorf("output %d: %+v want %+v", i, s.Outputs[i], wantOut[i])
 		}
 	}
-	if s.MemoryMB != 2048 || s.Nodes != 2 || s.CoresPerNode != 8 || s.MaxMinutes != 61 ||
+	if s.MemoryMB != 2048 || s.Nodes != 1 || s.CoresPerNode != 8 || s.MaxMinutes != 61 ||
 		s.Queue != "normal" || s.Project != "TG-123" || s.AppID != "custom-app" || s.ExecSystemID != "frontera" {
 		t.Fatalf("%+v", s)
 	}
@@ -178,6 +178,89 @@ func TestRequestCpus(t *testing.T) {
 	} {
 		if s := mustParse(t, tc.ad); s.CoresPerNode != tc.want {
 			t.Errorf("%s: cores per node %d, want %d", tc.ad, s.CoresPerNode, tc.want)
+		}
+	}
+}
+
+// Nodes and cores as the blahp reads them: HostNumber nodes, NodeNumber
+// cores in all, SMPGranularity cores per node.
+func TestNodesAndCores(t *testing.T) {
+	for _, tc := range []struct {
+		attrs        string
+		nodes, cores int64
+	}{
+		{``, 0, 0},
+		// An HTCondor-CE route, for a pilot with xcount = 48.
+		{`NodeNumber = 48; SMPGranularity = 48`, 1, 48},
+		{`NodeNumber = 96; SMPGranularity = 48`, 2, 48},
+		{`HostNumber = 2; SMPGranularity = 48`, 2, 48},
+		{`HostNumber = 2; NodeNumber = 96`, 2, 48},
+		{`NodeNumber = 16`, 1, 16},
+		{`HostNumber = 3`, 3, 0},
+		{`HostNumber = 2; HostSMPSize = 56`, 2, 56},
+		{`NodeNumber = 112; HostSMPSize = 56`, 2, 56},
+	} {
+		s := mustParse(t, `[Cmd = "/bin/true"; Iwd = "/x"; StageCmd = false; `+tc.attrs+`]`)
+		if s.Nodes != tc.nodes || s.CoresPerNode != tc.cores {
+			t.Errorf("%s: %d nodes x %d cores, want %d x %d", tc.attrs, s.Nodes, s.CoresPerNode, tc.nodes, tc.cores)
+		}
+	}
+}
+
+// Inputs only their owner can read stay that way on the execution system,
+// whatever mode the upload gave them.
+func TestPrivateInputs(t *testing.T) {
+	ap := t.TempDir()
+	write := func(name string, mode os.FileMode) {
+		p := filepath.Join(ap, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(name), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil { // umask
+			t.Fatal(err)
+		}
+	}
+	write("token", 0o600)
+	write("public", 0o644)
+	write("d/secret", 0o600)
+	write("d/open", 0o664)
+	s := mustParse(t, `[Cmd = "/bin/true"; StageCmd = false; Iwd = "`+ap+`"; TransferInput = "token,public,d"]`)
+	s.FindPrivateInputs()
+	if got := strings.Join(s.PrivateInputs, ","); got != "token,d/secret" {
+		t.Fatalf("PrivateInputs = %q", got)
+	}
+
+	// The job directory as an upload leaves it: every file 0644.
+	job := t.TempDir()
+	for _, name := range []string{"token", "public", "d/secret", "d/open"} {
+		p := filepath.Join(job, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := s.Wrapper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(job, WrapperName), []byte(w), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", filepath.Join(job, WrapperName)).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	for name, want := range map[string]os.FileMode{"token": 0o600, "public": 0o644, "d/secret": 0o600, "d/open": 0o644} {
+		st, err := os.Stat(filepath.Join(job, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != want {
+			t.Errorf("%s: mode %o, want %o", name, st.Mode().Perm(), want)
 		}
 	}
 }

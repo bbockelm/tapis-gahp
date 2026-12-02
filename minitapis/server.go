@@ -391,6 +391,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v3/files/ops/{sys}/{path...}", s.auth(s.handleFilesPost))
 	m.HandleFunc("DELETE /v3/files/ops/{sys}/{path...}", s.auth(s.handleFilesDelete))
 	m.HandleFunc("GET /v3/files/content/{sys}/{path...}", s.auth(s.handleFilesContent))
+	m.HandleFunc("POST /v3/files/utils/linux/{sys}/{path...}", s.auth(s.handleFilesLinuxOp))
 
 	// Jobs.
 	m.HandleFunc("POST /v3/jobs/submit", s.auth(s.handleSubmit))

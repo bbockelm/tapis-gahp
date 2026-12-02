@@ -453,6 +453,14 @@ func (c *Client) Mkdir(ctx context.Context, system, p string) error {
 		map[string]string{"path": p}, nil)
 }
 
+// Chmod sets a path's mode (octal digits, e.g. "700") with the Files
+// service's native Linux operation. It is not recursive.
+func (c *Client) Chmod(ctx context.Context, system, p, mode string) error {
+	return c.callRetry(ctx, true, http.MethodPost,
+		"/v3/files/utils/linux/"+url.PathEscape(system)+"/"+escapePath(p),
+		map[string]string{"operation": "CHMOD", "argument": mode}, nil)
+}
+
 // Upload writes the contents open returns to path on system, creating
 // parent directories. Uploads overwrite, so they are retried on transient
 // errors; open is called again for each attempt.

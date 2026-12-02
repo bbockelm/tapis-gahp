@@ -86,13 +86,15 @@ access point needs no Tapis attributes in the submit file.
 | `BatchProject` (`batch_project`) | `--account=` scheduler option |
 | `BatchRuntime` (`batch_runtime`, s) | `maxMinutes`, rounded up |
 | `RequestMemory` | `memoryMB` |
-| `SMPGranularity`, `HostSMPSize`, else `RequestCpus` | `coresPerNode` |
-| `NodeNumber`, `HostNumber` | `nodeCount` |
+| `SMPGranularity`, `HostSMPSize`, else `NodeNumber` / `HostNumber`, else `RequestCpus` | `coresPerNode` |
+| `HostNumber`, else `NodeNumber` / `coresPerNode` (rounded up) | `nodeCount` |
 | `GPUNumber` | `--gpus=` scheduler option |
 | `BatchExtraSubmitArgs` | scheduler options, verbatim |
 
 The gridmanager copies `RequestMemory` and `GPUNumber` but not
-`RequestCpus`, so a job sets `+remote_RequestCpus`.
+`RequestCpus`, so a job sets `+remote_RequestCpus`. As in the blahp,
+`NodeNumber` counts cores in all (`sbatch -n`), not nodes; an HTCondor-CE
+route sets it and `SMPGranularity` to a pilot's `xcount`.
 
 ## Identity, restarts and repeated submits
 
@@ -144,6 +146,11 @@ The gridmanager copies `RequestMemory` and `GPUNumber` but not
 - **Access tokens only:** `htcondor-tapis refresh --daemon
   --access-token-out F` keeps a token file fresh on another host (e.g. a
   GlideinWMS frontend); the GAHP re-reads it when it changes.
+- **GlideinWMS, credentials at the CE.** A factory can't submit `batch
+  tapis` (it adds SSH options and `user@host` to every `batch` resource),
+  so glideins go through an HTCondor-CE. The route carries the
+  `remote_Tapis*` attributes, and the account the frontend's token maps to
+  holds the credential. See [docs/glideinwms.md](docs/glideinwms.md).
 
 ## htcondor-tapis
 
@@ -185,6 +192,7 @@ ZIP-runtime execution, search operators, TMS credential checks).
 | `backend` vs minitapis | Submit, status, outputs, cancel, holds, restarts from notes, two tenants, bulk status request counts, a 429 pausing one tenant, repeated submits. |
 | `test/condor` | A real mini pool (golang-htcondor's harness) running the built GAHP: credd and file credentials, a factory-style GAHP with credd handles, the submit file `setup` prints on a pool with only `TAPIS_GAHP` set, `htcondor-tapis test`. |
 | `test/e2e` | Stock HTCondor (`htcondor/mini`) in Docker: arguments, directories, holds, `condor_rm`, the GAHP killed mid-job, 20 concurrent jobs. |
+| `test/glideinwms` | GlideinWMS 3.10 and HTCondor-CE from OSG 24 in Docker: a user job makes the frontend ask for a glidein, the factory submits it to the CE with a SciToken, the CE's route sends it through `tapis_gahp` to minitapis, and the glidein joins the pool and runs the job. Checks the Tapis job's nodes, cores, memory, time and queue. Opt-in (`make e2e-glideinwms`). |
 | `test/live` | One real job at a real tenant (Stampede3); opt-in, costs allocation. |
 
 ## Not done
