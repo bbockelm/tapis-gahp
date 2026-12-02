@@ -189,12 +189,25 @@ func run() error {
 			Password: strings.TrimSpace(string(pw)),
 		}
 	default:
-		log.Info("no GAHP-wide Tapis credential; jobs must set +remote_TapisTokenFile")
+		log.Info("no GAHP-wide Tapis credential; jobs must set +remote_TapisTokenFile or +remote_TapisCreddHandle")
 	}
-	if baseURL == "" {
+	if baseURL == "" && tokens != nil {
 		return errors.New("TAPIS_GAHP_BASE_URL is not set")
 	}
+	if baseURL == "" {
+		log.Info("no GAHP-wide Tapis tenant; jobs must set +remote_TapisBaseUrl or use a credential bundle")
+	}
 	client := tapis.New(baseURL, tokens)
+	var creddSource func(service, handle, base string) tapis.TokenSource
+	if s.condor != nil {
+		defService := s.get("TAPIS_GAHP_CREDD_SERVICE")
+		creddSource = func(service, handle, base string) tapis.TokenSource {
+			if service == "" {
+				service = defService
+			}
+			return &tapiscred.Source{Store: &credd.Store{Service: service, Handle: handle, Config: s.condor}, BaseURL: base}
+		}
+	}
 
 	stateDir := s.get("TAPIS_GAHP_STATE_DIR")
 	if stateDir == "" {
@@ -211,6 +224,7 @@ func run() error {
 		Cleanup:             s.boolean("TAPIS_GAHP_CLEANUP", true),
 		MaxTransfers:        s.integer("TAPIS_GAHP_MAX_TRANSFERS", 8),
 		NoDefaultCredential: tokens == nil,
+		CreddSource:         creddSource,
 		FileMode:            0o666 &^ currentUmask(),
 		SubmitTimeout:       time.Duration(s.integer("TAPIS_GAHP_SUBMIT_TIMEOUT", 240)) * time.Second,
 		Logger:              log,

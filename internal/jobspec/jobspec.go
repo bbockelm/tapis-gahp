@@ -72,11 +72,21 @@ type Spec struct {
 	ExtraArgs    string
 
 	// Tapis overrides, from REMOTE_Tapis* job attributes (the gridmanager
-	// strips the REMOTE_ prefix).
+	// strips the REMOTE_ prefix). Each overrides the GAHP's setting of the
+	// same meaning, so one GAHP can serve many tenants, systems and
+	// credentials (a GlideinWMS factory's entries).
 	AppID, AppVersion, ExecSystemID string
+	// BaseURL is the job's Tapis tenant (TapisBaseUrl).
+	BaseURL string
+	// StagingDir is where the job's directory goes on the execution
+	// system (TapisStagingDir).
+	StagingDir string
 	// TokenFile is the job's own Tapis credential (TapisTokenFile): a
 	// credential bundle or a bare access token.
 	TokenFile string
+	// CreddService and CreddHandle name the job's credential in the credd
+	// (TapisCreddService, TapisCreddHandle), e.g. one per frontend.
+	CreddService, CreddHandle string
 
 	// Ad is the original submit ad.
 	Ad *classad.ClassAd
@@ -226,6 +236,13 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	s.AppVersion = str(ad, "TapisAppVersion")
 	s.ExecSystemID = str(ad, "TapisExecSystemId")
 	s.TokenFile = str(ad, "TapisTokenFile")
+	s.BaseURL = strings.TrimRight(str(ad, "TapisBaseUrl"), "/")
+	s.StagingDir = str(ad, "TapisStagingDir")
+	s.CreddService = str(ad, "TapisCreddService")
+	s.CreddHandle = str(ad, "TapisCreddHandle")
+	if s.TokenFile != "" && (s.CreddService != "" || s.CreddHandle != "") {
+		return nil, fmt.Errorf("set TapisTokenFile or TapisCreddService/TapisCreddHandle, not both")
+	}
 	return s, nil
 }
 

@@ -188,8 +188,9 @@ The gridmanager runs the GAHP as the job owner, one GAHP per owner, so
 | `BatchProject` (`batch_project`) | `schedulerOptions: --account=<project>` |
 | `GPUNumber` (`request_gpus`) | `schedulerOptions: --gpus=<n>` |
 | `BatchExtraSubmitArgs` | `schedulerOptions` verbatim |
-| `TapisExecSystemId`, `TapisAppId`, `TapisAppVersion` (`+remote_Tapis...`) | per-job overrides |
+| `TapisExecSystemId`, `TapisAppId`, `TapisAppVersion`, `TapisBaseUrl`, `TapisStagingDir` (`+remote_Tapis...`) | per-job overrides |
 | `TapisTokenFile` (`+remote_TapisTokenFile`) | the job's own credential (bundle or bare token) |
+| `TapisCreddHandle`, `TapisCreddService` | the job's own credential, kept in the credd (e.g. one per GlideinWMS frontend) |
 
 ## Credentials
 
@@ -219,7 +220,7 @@ The gridmanager runs the GAHP as the job owner, one GAHP per owner, so
 | `tapis-token` CLI | `create-client`, `login`, `refresh [--access-token-out F] [--format raw\|credmon] [--daemon]`, `show`, `revoke`; `--credd` selects the credd instead of a file. Runs anywhere, e.g. a GlideinWMS frontend keeping an access token fresh at a known path. |
 | credd credential | `TAPIS_GAHP_USE_CREDD = true`: the GAHP reads the job owner's bundle from the credd, refreshes it in memory, and writes it back. See below. |
 | GAHP-wide credential | `TAPIS_GAHP_CREDENTIAL_FILE` (a bundle; the GAHP refreshes it) or `TAPIS_GAHP_TOKEN_FILE` (a bare token, re-read on change; a bundle there also works) |
-| Per-job credential | `+remote_TapisTokenFile = "/abs/path"`: a bundle or a bare token. The GAHP records which file each Tapis job used (`<state>/<uuid>.cred`), because status and cancel carry only the job id. With no GAHP-wide credential, every job must bring one, and `BLAH_PING` succeeds without checking. |
+| Per-job credential | `+remote_TapisTokenFile = "/abs/path"` (a bundle or a bare token) or `+remote_TapisCreddHandle` (a credd credential). Status and cancel carry only the job id, so the id carries the job's context: `tapis/<uuid>?base=<tenant>&file=<path>` or `...&credd=<service>&handle=<h>`; a job on the GAHP's own tenant and credential keeps `tapis/<uuid>`. Ids from before this (`tapis/<uuid>` with a `<state>/<uuid>.cred` record) still work. With no GAHP-wide credential, every job must bring one, and `BLAH_PING` succeeds without checking. |
 
 ### Delegation patterns
 
@@ -329,7 +330,7 @@ calls work against tacc.tapis.io; a job needs an allocation.
 | Per-job credentials (`+remote_TapisTokenFile`) | Done, tested (including GAHP restart) |
 | `tapiscred` + `tapis-token` CLI: login (password, device), refresh, revoke; GAHP-maintained bundles | Done, tested against minitapis; login and refresh verified on tacc.tapis.io |
 | Credentials in the credd (`TAPIS_GAHP_USE_CREDD`, `tapis-token --credd`) | Done, tested with a real credd (`test/condor`) |
-| Per-job credd handles (one user, several Tapis identities) | Not done |
+| Per-job tenant, credential (file or credd handle) and staging dir; GAHP with no tenant of its own (GlideinWMS factory) | Done, tested (two tenants and a restart with no local record; a factory-style pool with credd handles) |
 | `x509UserProxy` / `BLAH_JOB_REFRESH_PROXY` | Not applicable to Tapis; not advertised |
 | Signals: ExitBySignal from a signal-killed job | Partial. The wrapper reports the shell's 128+N as ExitCode. |
 | Streaming stdout/stderr while running | Not done |

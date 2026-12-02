@@ -122,6 +122,7 @@ type storeFlags struct {
 	path    *string
 	credd   *bool
 	service *string
+	handle  *string
 }
 
 func addStoreFlags(fs *flag.FlagSet) *storeFlags {
@@ -129,6 +130,7 @@ func addStoreFlags(fs *flag.FlagSet) *storeFlags {
 		path:    fs.String("credential", defaultBundlePath(), "credential bundle file (0600)"),
 		credd:   fs.Bool("credd", false, "keep the credential in the HTCondor credd instead of a file"),
 		service: fs.String("credd-service", "", "credd service name (default: TAPIS_GAHP_CREDD_SERVICE from the HTCondor configuration, else "+credd.DefaultService+")"),
+		handle:  fs.String("credd-handle", "", "credd handle, to keep several credentials (e.g. one per GlideinWMS frontend); jobs name it with +remote_TapisCreddHandle"),
 	}
 }
 
@@ -146,7 +148,7 @@ func (f *storeFlags) store() (tapiscred.Store, error) {
 			service = strings.TrimSpace(v)
 		}
 	}
-	return &credd.Store{Service: service, Config: cfg}, nil
+	return &credd.Store{Service: service, Handle: *f.handle, Config: cfg}, nil
 }
 
 // savedClient is the OAuth client create-client stores for login to use.

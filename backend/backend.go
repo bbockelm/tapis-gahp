@@ -65,8 +65,11 @@ type Config struct {
 	// point. Default 0644; tapis_gahp passes 0666 masked by its umask.
 	FileMode os.FileMode
 	// NoDefaultCredential means the GAHP has no credential of its own, so
-	// every job must name one with TapisTokenFile.
+	// every job must name one (TapisTokenFile or TapisCreddService/Handle).
 	NoDefaultCredential bool
+	// CreddSource returns the token source for a credential kept in the
+	// credd, for jobs that name one; nil when the GAHP cannot reach a credd.
+	CreddSource func(service, handle, baseURL string) tapis.TokenSource
 
 	Logger *slog.Logger
 }
@@ -86,7 +89,7 @@ type core struct {
 	def *tapis.Client // the GAHP-wide credential; may have no tokens
 
 	credMu  sync.Mutex
-	clients map[string]*tapis.Client // per-job credential files
+	clients map[string]*tapis.Client // by job context (tenant and credential)
 
 	mu       sync.Mutex
 	stageOut map[string]*stageResult // in-flight and finished stage-outs, by uuid
@@ -141,58 +144,17 @@ func New(c *tapis.Client, cfg Config) *Backend {
 	}}
 }
 
-// withCredential returns a view of the backend that authenticates with the
-// credential file path (a bundle or a bare access token). An empty path is
-// the GAHP-wide credential.
-func (b *Backend) withCredential(path string) (*Backend, error) {
-	if path == "" {
-		return &Backend{core: b.core, c: b.def}, nil
-	}
-	if !filepath.IsAbs(path) {
-		return nil, fmt.Errorf("TapisTokenFile must be an absolute path, got %q", path)
-	}
-	b.credMu.Lock()
-	defer b.credMu.Unlock()
-	c, ok := b.clients[path]
-	if !ok {
-		src, base, err := tapiscred.SourceForFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("TapisTokenFile: %w", err)
-		}
-		if base == "" {
-			base = b.def.BaseURL
-		}
-		c = tapis.New(base, src)
-		c.HTTP = b.def.HTTP
-		b.clients[path] = c
-	}
-	return &Backend{core: b.core, c: c}, nil
-}
-
-// forJob returns the view for a submitted job, using the credential it was
-// submitted with.
-func (b *Backend) forJob(uuid string) (*Backend, error) {
-	path := ""
-	if p := b.statePath(uuid); p != "" {
-		if raw, err := os.ReadFile(strings.TrimSuffix(p, ".ad") + ".cred"); err == nil {
-			path = strings.TrimSpace(string(raw))
+// forJob returns the view for a submitted job. Jobs submitted before job
+// ids carried their context have it in a local record.
+func (b *Backend) forJob(uuid string, jc jobContext) (*Backend, error) {
+	if jc.isDefault() {
+		if p := b.statePath(uuid); p != "" {
+			if raw, err := os.ReadFile(strings.TrimSuffix(p, ".ad") + ".cred"); err == nil {
+				jc.TokenFile = strings.TrimSpace(string(raw))
+			}
 		}
 	}
-	return b.withCredential(path)
-}
-
-func (b *Backend) recordCredential(uuid, path string) {
-	p := b.statePath(uuid)
-	if path == "" || p == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		b.log.Warn("state dir", "err", err)
-		return
-	}
-	if err := tapiscred.WriteFileAtomic(strings.TrimSuffix(p, ".ad")+".cred", []byte(path+"\n"), 0o600); err != nil {
-		b.log.Warn("recording job credential", "uuid", uuid, "err", err)
-	}
+	return b.withContext(jc)
 }
 
 // Close stops background stage-outs and cleanups and waits for them, so
@@ -249,19 +211,7 @@ type notes struct {
 
 const notesKey = "htcondor"
 
-// JobID formats a blahp job id for a Tapis job uuid.
-func JobID(uuid string) string { return LRMS + "/" + uuid }
-
 var uuidRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]*$`)
-
-// ParseJobID extracts the Tapis uuid from a blahp job id.
-func ParseJobID(id string) (string, error) {
-	lrms, uuid, ok := strings.Cut(id, "/")
-	if !ok || lrms != LRMS || !uuidRE.MatchString(uuid) {
-		return "", blah.Errorf(2, "Malformed jobId %s or out of memory", id)
-	}
-	return uuid, nil
-}
 
 func randomSuffix() string {
 	b := make([]byte, 4)
@@ -279,10 +229,14 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if spec.TokenFile == "" && b.cfg.NoDefaultCredential {
-		return "", errors.New("no Tapis credential: set +remote_TapisTokenFile in the job, or configure TAPIS_GAHP_USE_CREDD, TAPIS_GAHP_CREDENTIAL_FILE or TAPIS_GAHP_TOKEN_FILE")
+	jc := jobContext{BaseURL: spec.BaseURL, TokenFile: spec.TokenFile, CreddService: spec.CreddService, CreddHandle: spec.CreddHandle}
+	if jc.TokenFile == "" && jc.CreddService == "" && jc.CreddHandle == "" && b.cfg.NoDefaultCredential {
+		return "", errors.New("no Tapis credential: set +remote_TapisTokenFile or +remote_TapisCreddHandle in the job, or configure TAPIS_GAHP_USE_CREDD, TAPIS_GAHP_CREDENTIAL_FILE or TAPIS_GAHP_TOKEN_FILE")
 	}
-	if b, err = b.withCredential(spec.TokenFile); err != nil {
+	if jc.BaseURL == b.def.BaseURL {
+		jc.BaseURL = "" // the GAHP's own tenant: keep the id short
+	}
+	if b, err = b.withContext(jc); err != nil {
 		return "", err
 	}
 	// Fail on a missing or expired credential before touching Tapis, so
@@ -317,7 +271,11 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 		base = "job"
 	}
 	dirName := unsafeName.ReplaceAllString(base, "_") + "-" + randomSuffix()
-	dir := path.Join(b.cfg.StagingDir, dirName)
+	stagingDir := b.cfg.StagingDir
+	if spec.StagingDir != "" {
+		stagingDir = spec.StagingDir
+	}
+	dir := path.Join(stagingDir, dirName)
 
 	wrapper, err := spec.Wrapper()
 	if err != nil {
@@ -403,9 +361,8 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 		b.removeDir(system, dir)
 		return "", fmt.Errorf("submitting Tapis job: %w", err)
 	}
-	b.recordCredential(job.UUID, spec.TokenFile)
-	b.log.Info("submitted", "uuid", job.UUID, "system", system, "dir", dir)
-	return JobID(job.UUID), nil
+	b.log.Info("submitted", "uuid", job.UUID, "system", system, "dir", dir, "tenant", b.c.BaseURL)
+	return jobIDWith(job.UUID, jc), nil
 }
 
 func (b *Backend) removeDir(system, dir string) {
@@ -496,14 +453,14 @@ func (b *Backend) stageIn(ctx context.Context, system, dir string, spec *jobspec
 
 // Status implements blah.Backend.
 func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, error) {
-	uuid, err := ParseJobID(id)
+	uuid, jc, err := parseJobID(id)
 	if err != nil {
 		return nil, err
 	}
 	if ad := b.loadState(uuid); ad != nil {
 		return ad, nil
 	}
-	if b, err = b.forJob(uuid); err != nil {
+	if b, err = b.forJob(uuid, jc); err != nil {
 		return nil, err
 	}
 	job, err := b.c.GetJob(ctx, uuid)
@@ -840,11 +797,11 @@ func (b *Backend) fetchFile(ctx context.Context, system, remote, local string) e
 // Cancel implements blah.Backend. It also removes the remote job directory,
 // once Tapis has finished with it.
 func (b *Backend) Cancel(ctx context.Context, id string) error {
-	uuid, err := ParseJobID(id)
+	uuid, jc, err := parseJobID(id)
 	if err != nil {
 		return err
 	}
-	if b, err = b.forJob(uuid); err != nil {
+	if b, err = b.forJob(uuid, jc); err != nil {
 		return err
 	}
 	job, err := b.c.GetJob(ctx, uuid)

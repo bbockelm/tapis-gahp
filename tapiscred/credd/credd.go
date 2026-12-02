@@ -59,7 +59,26 @@ func (s *Store) service() string {
 
 // String names the credential, e.g. "the credd (service tapisgahp)".
 func (s *Store) String() string {
-	return "the credd (service " + s.name() + ")"
+	return "the credd (" + s.describe() + ")"
+}
+
+func (s *Store) describe() string {
+	if s.Handle != "" {
+		return "service " + s.service() + ", handle " + s.Handle
+	}
+	return "service " + s.service()
+}
+
+// loginCommand is the command that stores this credential.
+func (s *Store) loginCommand() string {
+	cmd := "tapis-token login --credd"
+	if s.service() != DefaultService {
+		cmd += " --credd-service " + s.service()
+	}
+	if s.Handle != "" {
+		cmd += " --credd-handle " + s.Handle
+	}
+	return cmd
 }
 
 // name is the credd's file name for the credential.
@@ -99,7 +118,7 @@ func (s *Store) Load(ctx context.Context) (*tapiscred.Bundle, error) {
 	}
 	raw, err := c.GetCredential(ctx, htcondor.CredTypeOAuth, s.service(), s.Handle, "")
 	if errors.Is(err, htcondor.ErrCredentialNotFound) {
-		return nil, fmt.Errorf("%w (service %s); store one with `tapis-token login --credd`", ErrNotStored, s.name())
+		return nil, fmt.Errorf("%w (%s); store one with `%s`", ErrNotStored, s.describe(), s.loginCommand())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading the Tapis credential from %s: %w", s, err)

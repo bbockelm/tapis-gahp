@@ -410,3 +410,57 @@ func TestPerJobTokenFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// One GAHP serves jobs for several tenants, as a GlideinWMS factory's GAHP
+// does: each job names its tenant, credential and staging directory, and
+// the job id carries enough that a restarted GAHP with no local record
+// still finds them.
+func TestManyTenantsOneGAHP(t *testing.T) {
+	a, b := newEnv(t), newEnv(t)
+	tok, err := b.mt.IssueToken("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokFile := filepath.Join(t.TempDir(), "b.token")
+	writeFile(t, tokFile, tok+"\n", 0o600)
+
+	c := gahp(t, a.backend(t.TempDir()))
+	iwd := t.TempDir()
+	if _, err := c.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/true"; StageCmd = false; TapisBaseUrl = "`+b.url+`"`)); err == nil ||
+		!strings.Contains(err.Error(), "needs a credential for that tenant") {
+		t.Fatalf("another tenant with the GAHP's credential: %v", err)
+	}
+	id, err := c.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/sh"; StageCmd = false;
+		Arguments = "-c 'echo from-b'"; Out = "out"; TapisBaseUrl = "`+b.url+`"; TapisTokenFile = "`+tokFile+`";
+		TapisStagingDir = "factory/entry-b"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(id, "?base=") || !strings.Contains(id, "file=") {
+		t.Fatalf("job id %q does not carry its tenant and credential", id)
+	}
+	// A different GAHP process, with a different state directory: nothing
+	// local records where the job is.
+	restarted := gahp(t, a.backend(t.TempDir()))
+	waitStatus(t, restarted, id, blah.StatusCompleted)
+	if got, _ := os.ReadFile(iwd + "/out"); string(got) != "from-b\n" {
+		t.Fatalf("out = %q", got)
+	}
+	uuid, err := backend.ParseJobID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := tapis.New(b.url, tapis.StaticToken(tok)).GetJob(context.Background(), uuid)
+	if err != nil {
+		t.Fatalf("the job is not in tenant B: %v", err)
+	}
+	if !strings.HasPrefix(job.ExecSystemExecDir, "/factory/entry-b/") {
+		t.Fatalf("exec dir %s, want under TapisStagingDir", job.ExecSystemExecDir)
+	}
+	// Jobs for the GAHP's own tenant keep the short id.
+	id2, err := c.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/true"; StageCmd = false; JobDirectory = "home_bl_pool_job2"`))
+	if err != nil || strings.Contains(id2, "?") {
+		t.Fatalf("default-tenant id %q (%v)", id2, err)
+	}
+	waitStatus(t, c, id2, blah.StatusCompleted)
+}

@@ -378,3 +378,54 @@ queue
 		t.Fatal("the GAHP did not refresh the revoked token in the bundle file")
 	}
 }
+
+// A GlideinWMS factory's GAHP: no tenant or credential of its own. Each
+// job names its tenant, its frontend's credential in the credd (by handle)
+// and its staging directory.
+func TestFactoryPerJobCredential(t *testing.T) {
+	p := newPool(t, "TAPIS_GAHP_BASE_URL =\nTAPIS_GAHP_STAGING_DIR =")
+	writeFile(t, filepath.Join(p.home, "pw"), "secret\n", 0o600)
+	p.run(p.home, filepath.Join(p.bin, "tapis-token"), "login", "--credd", "--credd-handle", "frontend_a",
+		"--base-url", p.tenant.URL, "--username", "alice", "--password-file", filepath.Join(p.home, "pw"))
+	if out := p.run(p.home, filepath.Join(p.bin, "tapis-token"), "show", "--credd", "--credd-handle", "frontend_a"); !strings.Contains(out, p.tenant.URL) {
+		t.Fatalf("show: %s", out)
+	}
+
+	iwd := t.TempDir()
+	writeFile(t, filepath.Join(iwd, "job.sh"), "#!/bin/sh\necho factory > result.txt\n", 0o755)
+	writeFile(t, filepath.Join(iwd, "job.sub"), `universe = grid
+grid_resource = batch tapis
+executable = job.sh
+transfer_output_files = result.txt
+log = job.log
++remote_TapisBaseUrl = "`+p.tenant.URL+`"
++remote_TapisCreddHandle = "frontend_a"
++remote_TapisStagingDir = "factory/entry_a"
+queue
+`, 0o644)
+	cl := p.submit(iwd, "job.sub")
+	done := p.waitEvent(filepath.Join(iwd, "job.log"), "005", 0, 3*time.Minute)
+	if !strings.Contains(done, "Normal termination (return value 0)") {
+		t.Fatalf("job did not succeed:\n%s", done)
+	}
+	if got, _ := os.ReadFile(filepath.Join(iwd, "result.txt")); string(got) != "factory\n" {
+		t.Fatalf("result %q", got)
+	}
+	_ = cl
+
+	// A job naming a handle nobody stored is held with the reason.
+	writeFile(t, filepath.Join(iwd, "nohandle.sub"), `universe = grid
+grid_resource = batch tapis
+executable = job.sh
+log = nohandle.log
++remote_TapisBaseUrl = "`+p.tenant.URL+`"
++remote_TapisCreddHandle = "frontend_missing"
+queue
+`, 0o644)
+	cl = p.submit(iwd, "nohandle.sub")
+	p.waitEvent(filepath.Join(iwd, "nohandle.log"), "012", 0, 3*time.Minute)
+	p.waitStatus(iwd, cl, "5", time.Minute)
+	if reason := strings.TrimSpace(p.run(iwd, "condor_q", cl, "-af", "HoldReason")); !strings.Contains(reason, "handle frontend_missing") || !strings.Contains(reason, "--credd-handle frontend_missing") {
+		t.Fatalf("HoldReason %q", reason)
+	}
+}

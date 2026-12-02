@@ -94,8 +94,26 @@ batch_runtime = 3600             # seconds; becomes maxMinutes
 queue
 ```
 
-Per-job overrides: `+remote_TapisExecSystemId`, `+remote_TapisAppId`,
-`+remote_TapisAppVersion`, `+remote_TapisTokenFile`.
+### Per-job settings
+
+Every setting that shapes a job can be set per job, overriding the GAHP's.
+One GAHP serves every job of a user on a schedd, so this is how one access
+point reaches several tenants, systems or allocations.
+
+| Job attribute | Overrides |
+|---|---|
+| `+remote_TapisBaseUrl` | `TAPIS_GAHP_BASE_URL` (tenant) |
+| `+remote_TapisTokenFile` | the GAHP's credential: a credential file or access-token file |
+| `+remote_TapisCreddHandle`, `+remote_TapisCreddService` | the GAHP's credential: one kept in the credd |
+| `+remote_TapisExecSystemId` | `TAPIS_GAHP_EXEC_SYSTEM` |
+| `+remote_TapisAppId`, `+remote_TapisAppVersion` | `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` |
+| `+remote_TapisStagingDir` | `TAPIS_GAHP_STAGING_DIR` |
+
+A job's tenant and credential are recorded in its job id
+(`GridJobId = batch tapis tapis/<uuid>?base=...&file=...`), so status and
+removal reach the right tenant with the right credential after a restart.
+A credential file and a credd handle are not both allowed, and a tenant
+other than the GAHP's needs a credential of its own.
 
 ### Settings
 
@@ -211,8 +229,49 @@ AP.
 ### Per-job credentials
 
 `+remote_TapisTokenFile = "/abs/path"` names a credential file or an
-access-token file for one job, overriding the GAHP-wide setting. Without a
-GAHP-wide credential, every job must set it.
+access-token file for one job, overriding the GAHP-wide setting.
+`+remote_TapisCreddHandle = "<handle>"` names a credential kept in the
+credd, stored with `tapis-token login --credd --credd-handle <handle>`.
+Without a GAHP-wide credential, every job must set one of them.
+
+## GlideinWMS factories
+
+A factory submits for many frontends, each with its own tenant, allocation
+and credential, through one GAHP per factory user and schedd. Configure the
+GAHP only, and put everything else on the entry:
+
+```
+# condor_config on the factory
+TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
+TAPIS_GAHP_STATE_DIR = /var/lib/gwms-factory/tapis_gahp
+```
+
+Store each frontend's credential in the credd under a handle, as the
+factory user:
+
+```
+tapis-token login --credd --credd-handle frontend_osg --base-url https://tacc.tapis.io
+```
+
+and set the job attributes per entry (in the entry's submit attributes):
+
+```
++remote_TapisBaseUrl      = "https://tacc.tapis.io"
++remote_TapisCreddHandle  = "frontend_osg"
++remote_TapisExecSystemId = "stampede3-osg"
++remote_TapisAppId        = "htcondor-runner"
++remote_TapisStagingDir   = "scratch/12345/osgfact/htcondor-jobs"
+batch_queue   = skx
+batch_project = <allocation>
+```
+
+A job whose handle holds no credential is held, with the `tapis-token`
+command that stores it in the hold reason.
+
+Many GAHPs may submit to the same tenant. Each job carries the
+gridmanager's `JobDirectory` (pool, schedd name, job id and submit time),
+which is unique across access points as long as `COLLECTOR_HOST` names the
+pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
 
 ## Operations
 

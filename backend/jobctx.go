@@ -1,0 +1,156 @@
+package backend
+
+import (
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+
+	"github.com/bbockelm/golang-gahp/blah"
+
+	"github.com/bbockelm/tapis-gahp/tapis"
+	"github.com/bbockelm/tapis-gahp/tapiscred"
+)
+
+// jobContext is how a job reaches Tapis: its tenant and its credential.
+// The zero value is the GAHP's own tenant and credential.
+//
+// A GAHP serves every job of one user on one schedd, which in a GlideinWMS
+// factory spans many frontends, each with its own tenant and credential.
+// The context is part of the job id, so status and cancel find the job's
+// tenant and credential after a restart with no local record.
+type jobContext struct {
+	BaseURL      string // tenant; "" for the GAHP's
+	TokenFile    string // absolute path of a credential bundle or access token
+	CreddService string // credential in the credd (with CreddHandle)
+	CreddHandle  string
+}
+
+func (jc jobContext) isDefault() bool { return jc == jobContext{} }
+
+// encode is the context as a query string, keys sorted.
+func (jc jobContext) encode() string {
+	v := url.Values{}
+	if jc.BaseURL != "" {
+		v.Set("base", jc.BaseURL)
+	}
+	if jc.TokenFile != "" {
+		v.Set("file", jc.TokenFile)
+	}
+	if jc.CreddService != "" {
+		v.Set("credd", jc.CreddService)
+	}
+	if jc.CreddHandle != "" {
+		v.Set("handle", jc.CreddHandle)
+	}
+	return v.Encode()
+}
+
+func (jc jobContext) validate() error {
+	if jc.TokenFile != "" && !filepath.IsAbs(jc.TokenFile) {
+		return fmt.Errorf("TapisTokenFile must be an absolute path, got %q", jc.TokenFile)
+	}
+	if jc.TokenFile != "" && (jc.CreddService != "" || jc.CreddHandle != "") {
+		return fmt.Errorf("a job's credential is a file or in the credd, not both")
+	}
+	if jc.BaseURL != "" {
+		u, err := url.Parse(jc.BaseURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("TapisBaseUrl %q is not an http(s) URL", jc.BaseURL)
+		}
+	}
+	return nil
+}
+
+// JobID formats a blahp job id: tapis/<uuid>, followed by ?<context> for a
+// job that does not use the GAHP's own tenant and credential.
+func JobID(uuid string) string { return LRMS + "/" + uuid }
+
+func jobIDWith(uuid string, jc jobContext) string {
+	if jc.isDefault() {
+		return JobID(uuid)
+	}
+	return JobID(uuid) + "?" + jc.encode()
+}
+
+// ParseJobID extracts the Tapis uuid from a blahp job id.
+func ParseJobID(id string) (string, error) {
+	uuid, _, err := parseJobID(id)
+	return uuid, err
+}
+
+func parseJobID(id string) (string, jobContext, error) {
+	bad := blah.Errorf(2, "Malformed jobId %s or out of memory", id)
+	lrms, rest, ok := strings.Cut(id, "/")
+	if !ok || lrms != LRMS {
+		return "", jobContext{}, bad
+	}
+	uuid, query, _ := strings.Cut(rest, "?")
+	if !uuidRE.MatchString(uuid) {
+		return "", jobContext{}, bad
+	}
+	v, err := url.ParseQuery(query)
+	if err != nil {
+		return "", jobContext{}, bad
+	}
+	jc := jobContext{BaseURL: v.Get("base"), TokenFile: v.Get("file"), CreddService: v.Get("credd"), CreddHandle: v.Get("handle")}
+	if err := jc.validate(); err != nil {
+		return "", jobContext{}, bad
+	}
+	return uuid, jc, nil
+}
+
+// withContext returns a view of the backend for jc. Clients are cached by
+// context, so jobs sharing a credential share its token refreshes.
+func (b *Backend) withContext(jc jobContext) (*Backend, error) {
+	if err := jc.validate(); err != nil {
+		return nil, err
+	}
+	if jc.isDefault() {
+		return &Backend{core: b.core, c: b.def}, nil
+	}
+	k := jc.encode()
+	b.credMu.Lock()
+	defer b.credMu.Unlock()
+	if c, ok := b.clients[k]; ok {
+		return &Backend{core: b.core, c: c}, nil
+	}
+	base := jc.BaseURL
+	var src tapis.TokenSource
+	switch {
+	case jc.TokenFile != "":
+		s, bundleBase, err := tapiscred.SourceForFile(jc.TokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("TapisTokenFile: %w", err)
+		}
+		if base == "" {
+			base = bundleBase
+		}
+		if ts, ok := s.(*tapiscred.Source); ok && base != "" {
+			ts.BaseURL = base // refuse a bundle for another tenant
+		}
+		src = s
+	case jc.CreddService != "" || jc.CreddHandle != "":
+		if b.cfg.CreddSource == nil {
+			return nil, fmt.Errorf("credentials in the credd need the HTCondor configuration")
+		}
+		if base == "" {
+			base = b.def.BaseURL
+		}
+		src = b.cfg.CreddSource(jc.CreddService, jc.CreddHandle, base)
+	default:
+		// A tenant with the GAHP's credential: only if it is the same
+		// tenant, or the credential would be sent somewhere else.
+		if strings.TrimRight(base, "/") != strings.TrimRight(b.def.BaseURL, "/") {
+			return nil, fmt.Errorf("TapisBaseUrl %s needs a credential for that tenant: set TapisTokenFile or TapisCreddHandle", base)
+		}
+		src = b.def.Tokens
+	}
+	if base == "" {
+		base = b.def.BaseURL
+	}
+	c := tapis.New(base, src)
+	c.HTTP = b.def.HTTP
+	b.clients[k] = c
+	return &Backend{core: b.core, c: c}, nil
+}
