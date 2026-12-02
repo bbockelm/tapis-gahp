@@ -1,0 +1,104 @@
+# Package definition for tapis-gahp, built by `make rpm` / `make deb`.
+name: tapis-gahp
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: ${PKG_RELEASE}
+version_schema: none
+section: net
+priority: optional
+maintainer: ${PKG_MAINTAINER}
+description: |
+  HTCondor GAHP that runs grid-universe jobs through a Tapis v3 tenant.
+
+  condor_gridmanager sends `grid_resource = batch tapis` jobs to
+  tapis_gahp, which stages each job's files, submits it with the Tapis
+  Jobs API to an HPC system's batch scheduler, and brings the outputs back.
+  tapis-gahp (the command) logs users in and prepares the tenant.
+vendor: ${PKG_VENDOR}
+homepage: https://github.com/bbockelm/tapis-gahp
+license: Apache-2.0
+
+depends:
+  # The gridmanager starts tapis_gahp; without HTCondor it is never run.
+  - condor
+
+contents:
+  # Staged by `make rpm`/`make deb` (PKG_STAGE). nfpm expands environment
+  # variables in scalar fields but globs contents.src literally, so this
+  # path and the Makefile's PKG_STAGE are one fact written twice.
+  - src: packaging/staging/tapis_gahp
+    dst: /usr/libexec/condor/tapis_gahp
+    file_info:
+      mode: 0755
+
+  - src: packaging/staging/tapis-gahp
+    dst: /usr/bin/tapis-gahp
+    file_info:
+      mode: 0755
+
+  - src: packaging/50-tapis-gahp.conf
+    dst: /etc/condor/config.d/50-tapis-gahp.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+
+  # Documentation. The deb packager leaves out entries typed doc or
+  # license, so each has an untyped copy for deb; Debian keeps the
+  # license as /usr/share/doc/<package>/copyright.
+  - src: README.md
+    dst: /usr/share/doc/tapis-gahp/README.md
+    type: doc
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: DESIGN.md
+    dst: /usr/share/doc/tapis-gahp/DESIGN.md
+    type: doc
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: docs/admin.md
+    dst: /usr/share/doc/tapis-gahp/admin.md
+    type: doc
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: docs/tacc.md
+    dst: /usr/share/doc/tapis-gahp/tacc.md
+    type: doc
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/tapis-gahp/LICENSE
+    type: license
+    packager: rpm
+    file_info:
+      mode: 0644
+
+  - src: README.md
+    dst: /usr/share/doc/tapis-gahp/README.md
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: DESIGN.md
+    dst: /usr/share/doc/tapis-gahp/DESIGN.md
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: docs/admin.md
+    dst: /usr/share/doc/tapis-gahp/admin.md
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: docs/tacc.md
+    dst: /usr/share/doc/tapis-gahp/tacc.md
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/tapis-gahp/copyright
+    packager: deb
+    file_info:
+      mode: 0644
