@@ -269,6 +269,26 @@ service's `.use` file to grid jobs, as it does for X.509 proxies; and an
 OAuth-credmon change to unwrap the Tapis token envelope, so the credmon's
 web login could serve Tapis directly.
 
+## Load and repeated submits
+
+- **Bulk status.** The backend implements golang-gahp's `BulkStatuser`, so
+  BLAH_JOB_STATUS is answered from a cache. Every `TAPIS_GAHP_STATUS_CACHE_TTL`
+  (30s) one refresh groups the polled jobs by credential and asks
+  `GET /v3/jobs/search?uuid.in=...` (100 per query). Queued, running and
+  cancelled jobs are answered from it; FINISHED and FAILED jobs are left out
+  and go to the per-job `Status`, which fetches outputs or reads the failure
+  message. A failed search leaves its jobs to per-job status.
+- **Rate limits.** Each tenant's requests go through golang-gahp's
+  `ratelimit` transport: `TAPIS_GAHP_MAX_REQUESTS_PER_SECOND` (5) and
+  `TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT` (16), and a 429/503 `Retry-After`
+  holds that tenant's requests. Token refreshes are not limited.
+- **Repeated submits.** `blah.SubmitKey` is the gridmanager's
+  `JobDirectory` (pool, schedd, job, submit time; saved in the schedd before
+  the submit). The job is tagged `htcondor-key-<hash>` and the full key is
+  in its notes; before staging, `GET /v3/jobs/search?tags.contains=...&status.nin=FINISHED,CANCELLED,FAILED`
+  finds a live job, adopted only when the full key matches. (`tags` is a
+  text array; Tapis maps `contains`/`in` on it to Postgres `&&`.)
+
 ## Testing
 
 Real Tapis cannot run in CI. Its only supported install targets Kubernetes
@@ -331,6 +351,7 @@ calls work against tacc.tapis.io; a job needs an allocation.
 | `tapiscred` + `tapis-token` CLI: login (password, device), refresh, revoke; GAHP-maintained bundles | Done, tested against minitapis; login and refresh verified on tacc.tapis.io |
 | Credentials in the credd (`TAPIS_GAHP_USE_CREDD`, `tapis-token --credd`) | Done, tested with a real credd (`test/condor`) |
 | Per-job tenant, credential (file or credd handle) and staging dir; GAHP with no tenant of its own (GlideinWMS factory) | Done, tested (two tenants and a restart with no local record; a factory-style pool with credd handles) |
+| Bulk status (one search per credential), per-tenant rate limits with Retry-After, idempotent submit by `JobDirectory` | Done, tested against minitapis (request counts, a 429 pausing one tenant only, golang-gahp's `blahtest.SubmitIsIdempotent`); not yet run against TACC |
 | `x509UserProxy` / `BLAH_JOB_REFRESH_PROXY` | Not applicable to Tapis; not advertised |
 | Signals: ExitBySignal from a signal-killed job | Partial. The wrapper reports the shell's 128+N as ExitCode. |
 | Streaming stdout/stderr while running | Not done |

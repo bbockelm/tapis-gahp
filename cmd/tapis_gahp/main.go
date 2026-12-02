@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/bbockelm/golang-gahp/blah"
+	"github.com/bbockelm/golang-gahp/ratelimit"
 	"github.com/bbockelm/golang-gahp/server"
 	"github.com/htcondor/golang-htcondor/config"
 
@@ -101,6 +102,9 @@ var knobs = []struct{ name, help string }{
 	{"TAPIS_GAHP_STATE_DIR", "local record of delivered jobs (default ~/.tapis_gahp)"},
 	{"TAPIS_GAHP_CLEANUP", "delete remote job directories after outputs arrive (default true)"},
 	{"TAPIS_GAHP_MAX_TRANSFERS", "concurrent file transfers (default 8)"},
+	{"TAPIS_GAHP_STATUS_CACHE_TTL", "seconds a job's status is reused before one bulk query refreshes every job's (default 30; negative: query each job)"},
+	{"TAPIS_GAHP_MAX_REQUESTS_PER_SECOND", "requests per second to each Tapis tenant (default 5; 0: unlimited)"},
+	{"TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT", "concurrent requests to each Tapis tenant (default 16; 0: unlimited)"},
 	{"TAPIS_GAHP_SUBMIT_TIMEOUT", "seconds a submit, stage-in included, may take; keep below GRIDMANAGER_GAHP_CALL_TIMEOUT (default 240)"},
 	{"TAPIS_GAHP_LOG", "log file (default: stderr, which the gridmanager logs)"},
 	{"TAPIS_GAHP_DEBUG", "log at debug level"},
@@ -225,14 +229,24 @@ func run() error {
 		MaxTransfers:        s.integer("TAPIS_GAHP_MAX_TRANSFERS", 8),
 		NoDefaultCredential: tokens == nil,
 		CreddSource:         creddSource,
-		FileMode:            0o666 &^ currentUmask(),
-		SubmitTimeout:       time.Duration(s.integer("TAPIS_GAHP_SUBMIT_TIMEOUT", 240)) * time.Second,
-		Logger:              log,
+		RateLimit: &ratelimit.Options{
+			RequestsPerSecond: float64(s.integer("TAPIS_GAHP_MAX_REQUESTS_PER_SECOND", 5)),
+			MaxInFlight:       s.integer("TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT", 16),
+		},
+		FileMode:      0o666 &^ currentUmask(),
+		SubmitTimeout: time.Duration(s.integer("TAPIS_GAHP_SUBMIT_TIMEOUT", 240)) * time.Second,
+		Logger:        log,
 	})
 	defer be.Close()
 	be.PruneState(30 * 24 * time.Hour)
 
-	srv := blah.NewServer(be, blah.Options{Logger: log})
+	if s.condor != nil {
+		for _, w := range blah.IdentityWarnings(s.condor.Get) {
+			log.Warn(w)
+		}
+	}
+	srv := blah.NewServer(be, blah.Options{Logger: log,
+		StatusCacheTTL: time.Duration(s.integer("TAPIS_GAHP_STATUS_CACHE_TTL", 30)) * time.Second})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	log.Info("tapis_gahp starting", "version", version, "base_url", baseURL, "pid", os.Getpid())

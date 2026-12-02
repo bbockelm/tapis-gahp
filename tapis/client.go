@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -637,6 +638,40 @@ func (c *Client) GetJob(ctx context.Context, uuid string) (*Job, error) {
 		return nil, err
 	}
 	return &j, nil
+}
+
+// JobSummary is an entry of a jobs list or search (JobListDTO).
+type JobSummary struct {
+	UUID         string  `json:"uuid"`
+	Name         string  `json:"name"`
+	Status       string  `json:"status"`
+	Condition    *string `json:"condition"`
+	ExecSystemID string  `json:"execSystemId"`
+}
+
+// SearchJobs lists the caller's jobs matching conds, GET /v3/jobs/search
+// conditions such as "status.nin": "FINISHED,FAILED" or "tags.contains":
+// "x" (ANDed), reading every page.
+func (c *Client) SearchJobs(ctx context.Context, conds url.Values) ([]JobSummary, error) {
+	const pageSize = 100
+	var out []JobSummary
+	for skip := 0; ; skip += pageSize {
+		q := url.Values{}
+		for k, v := range conds {
+			q[k] = v
+		}
+		q.Set("limit", strconv.Itoa(pageSize))
+		q.Set("skip", strconv.Itoa(skip))
+		q.Set("orderBy", "uuid")
+		var page []JobSummary
+		if err := c.callRetry(ctx, true, http.MethodGet, "/v3/jobs/search?"+q.Encode(), nil, &page); err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < pageSize {
+			return out, nil
+		}
+	}
 }
 
 // CancelJob asks Tapis to cancel a job. Tapis answers 409 when the job is

@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,6 +28,7 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 
 	"github.com/bbockelm/golang-gahp/blah"
+	"github.com/bbockelm/golang-gahp/ratelimit"
 	"github.com/bbockelm/tapis-gahp/internal/jobspec"
 	"github.com/bbockelm/tapis-gahp/tapis"
 	"github.com/bbockelm/tapis-gahp/tapiscred"
@@ -70,6 +73,10 @@ type Config struct {
 	// CreddSource returns the token source for a credential kept in the
 	// credd, for jobs that name one; nil when the GAHP cannot reach a credd.
 	CreddSource func(service, handle, baseURL string) tapis.TokenSource
+	// RateLimit bounds the requests sent to each tenant; nil is unlimited.
+	// Each tenant has its own limiter, so one tenant's overload (429 with
+	// Retry-After) does not hold back the others.
+	RateLimit *ratelimit.Options
 
 	Logger *slog.Logger
 }
@@ -90,6 +97,7 @@ type core struct {
 
 	credMu  sync.Mutex
 	clients map[string]*tapis.Client // by job context (tenant and credential)
+	limited map[string]*http.Client  // by tenant, when rate limited
 
 	mu       sync.Mutex
 	stageOut map[string]*stageResult // in-flight and finished stage-outs, by uuid
@@ -131,17 +139,43 @@ func New(c *tapis.Client, cfg Config) *Backend {
 		log = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Backend{c: c, core: &core{
+	b := &Backend{c: c, core: &core{
 		cfg:      cfg,
 		log:      log,
 		sem:      make(chan struct{}, cfg.MaxTransfers),
 		def:      c,
 		clients:  map[string]*tapis.Client{},
+		limited:  map[string]*http.Client{},
 		stageOut: map[string]*stageResult{},
 		versions: map[string]appVersion{},
 		ctx:      ctx,
 		cancel:   cancel,
 	}}
+	if cfg.RateLimit != nil && c != nil {
+		c.HTTP = b.httpFor(c.BaseURL, c.HTTP)
+	}
+	return b
+}
+
+// httpFor returns the HTTP client for a tenant: base, wrapped in the
+// tenant's rate limiter when one is configured. Callers hold credMu or run
+// before the backend is shared.
+func (b *Backend) httpFor(baseURL string, base *http.Client) *http.Client {
+	if b.cfg.RateLimit == nil {
+		return base
+	}
+	key := strings.TrimRight(baseURL, "/")
+	if hc, ok := b.limited[key]; ok {
+		return hc
+	}
+	o := *b.cfg.RateLimit
+	if o.Logger == nil {
+		o.Logger = b.log.With("tenant", key)
+	}
+	hc := *base
+	hc.Transport = ratelimit.NewTransport(base.Transport, o)
+	b.limited[key] = &hc
+	return &hc
 }
 
 // forJob returns the view for a submitted job. Jobs submitted before job
@@ -207,11 +241,47 @@ type notes struct {
 	// the staged top-level names, which are not new.
 	All    bool     `json:"all,omitempty"`
 	Inputs []string `json:"inputs,omitempty"`
+	// Key is the gridmanager's JobDirectory, compared in full before a
+	// repeated submit adopts this job (the tag holds only its hash).
+	Key string `json:"key,omitempty"`
+}
+
+// keyTagPrefix starts the tag carrying a job's submit-key hash.
+const keyTagPrefix = "htcondor-key-"
+
+// terminal are the Tapis states a repeated submit never adopts.
+const terminal = "FINISHED,CANCELLED,FAILED"
+
+// findSubmitted returns the live Tapis job an earlier submit of this job
+// created, if any: the gridmanager repeats a submit whose reply it lost.
+func (b *Backend) findSubmitted(ctx context.Context, key, hash string, jc jobContext) (string, bool, error) {
+	found, err := b.c.SearchJobs(ctx, url.Values{"tags.contains": {keyTagPrefix + hash}, "status.nin": {terminal}})
+	if err != nil {
+		return "", false, err
+	}
+	for _, s := range found {
+		job, err := b.c.GetJob(ctx, s.UUID)
+		if err != nil {
+			return "", false, err
+		}
+		if n, err := parseNotes(job); err == nil && n.Key == key {
+			return jobIDWith(job.UUID, jc), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 const notesKey = "htcondor"
 
 var uuidRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]*$`)
+
+func jobTags(keyHash string, extra []string) []string {
+	tags := []string{"htcondor"}
+	if keyHash != "" {
+		tags = append(tags, keyTagPrefix+keyHash)
+	}
+	return append(tags, extra...)
+}
 
 func randomSuffix() string {
 	b := make([]byte, 4)
@@ -244,6 +314,17 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	if b.c.Tokens != nil {
 		if _, err := b.c.Tokens.Token(ctx); err != nil {
 			return "", err
+		}
+	}
+	key, keyHash, haveKey := blah.SubmitKey(ad)
+	if haveKey {
+		id, ok, err := b.findSubmitted(ctx, key, keyHash, jc)
+		if err != nil {
+			return "", fmt.Errorf("checking for an earlier submit of this job: %w", err)
+		}
+		if ok {
+			b.log.Info("submit repeated; returning the existing Tapis job", "id", id)
+			return id, nil
 		}
 	}
 	system := b.cfg.ExecSystemID
@@ -300,7 +381,7 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 		name = name[len(name)-64:]
 	}
 
-	n := notes{Version: 1, System: system, Dir: dir, Iwd: spec.Iwd, Outputs: spec.Outputs, All: spec.AllOutputs}
+	n := notes{Version: 1, System: system, Dir: dir, Iwd: spec.Iwd, Outputs: spec.Outputs, All: spec.AllOutputs, Key: key}
 	if spec.AllOutputs {
 		for _, in := range spec.Inputs {
 			if in.Contents {
@@ -349,7 +430,7 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 		MaxMinutes:   spec.MaxMinutes,
 		FileInputs:   fileInputs,
 		ParameterSet: ps,
-		Tags:         append([]string{"htcondor"}, b.cfg.Tags...),
+		Tags:         jobTags(keyHash, b.cfg.Tags),
 		Notes:        map[string]any{notesKey: n},
 	}
 	if ctx.Err() != nil {
@@ -470,13 +551,36 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 		}
 		return nil, err
 	}
-	ad := classad.New()
-	ad.InsertAttrString("BatchJobId", uuid)
-	ad.InsertAttrString("TapisStatus", job.Status)
+	switch job.Status {
+	case tapis.StatusFailed:
+		ad := classad.New()
+		ad.InsertAttrString("BatchJobId", uuid)
+		ad.InsertAttrString("TapisStatus", job.Status)
+		ad.InsertAttr("JobStatus", blah.StatusHeld)
+		msg := job.LastMessage
+		if msg == "" {
+			msg = job.Condition
+		}
+		ad.InsertAttrString("HoldReason", "Tapis job failed: "+flatten(msg))
+		return ad, nil
+	case tapis.StatusFinished:
+		return b.finish(ctx, job)
+	}
+	ad := liveAd(uuid, job.Status)
 	if job.RemoteJobID != "" {
 		ad.InsertAttrString("RemoteBatchJobId", job.RemoteJobID)
 	}
-	switch job.Status {
+	return ad, nil
+}
+
+// liveAd is the status of a job in any state but FINISHED and FAILED,
+// which need more than the state (outputs fetched, the failure message).
+// Status and StatusMany share it.
+func liveAd(uuid, status string) *classad.ClassAd {
+	ad := classad.New()
+	ad.InsertAttrString("BatchJobId", uuid)
+	ad.InsertAttrString("TapisStatus", status)
+	switch status {
 	case "RUNNING", "ARCHIVING":
 		ad.InsertAttr("JobStatus", blah.StatusRunning)
 	case "PAUSED":
@@ -485,19 +589,10 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 		ad.InsertAttr("JobStatus", blah.StatusIdle)
 	case tapis.StatusCancelled:
 		ad.InsertAttr("JobStatus", blah.StatusRemoved)
-	case tapis.StatusFailed:
-		ad.InsertAttr("JobStatus", blah.StatusHeld)
-		msg := job.LastMessage
-		if msg == "" {
-			msg = job.Condition
-		}
-		ad.InsertAttrString("HoldReason", "Tapis job failed: "+flatten(msg))
-	case tapis.StatusFinished:
-		return b.finish(ctx, job)
 	default: // PENDING, PROCESSING_INPUTS, STAGING_*, SUBMITTING_JOB, QUEUED, BLOCKED
 		ad.InsertAttr("JobStatus", blah.StatusIdle)
 	}
-	return ad, nil
+	return ad
 }
 
 func flatten(s string) string {

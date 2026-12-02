@@ -150,7 +150,11 @@ func (b *Backend) withContext(jc jobContext) (*Backend, error) {
 		base = b.def.BaseURL
 	}
 	c := tapis.New(base, src)
-	c.HTTP = b.def.HTTP
+	if base == b.def.BaseURL {
+		c.HTTP = b.def.HTTP // the default tenant's limiter, if any
+	} else {
+		c.HTTP = b.httpFor(base, c.HTTP)
+	}
 	b.clients[k] = c
 	return &Backend{core: b.core, c: c}, nil
 }

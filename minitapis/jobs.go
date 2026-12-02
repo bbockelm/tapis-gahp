@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1740,6 +1741,91 @@ type jobListDTO struct {
 var orderByPattern = regexp.MustCompile(`^\s*([A-Za-z]+)\s*(?:\(\s*(asc|desc)\s*\))?\s*$`)
 
 func (s *Server) handleJobList(w http.ResponseWriter, r *http.Request) {
+	s.listJobs(w, r, nil, "JOBS_LIST_RETRIVED Jobs list for the user %s in the tenant %s retrived.")
+}
+
+// searchFields are the job columns GET /v3/jobs/search accepts, and the
+// operators each allows (SearchUtils.ALLOWED_OPS_BY_TYPE: text columns
+// compare, the tags array overlaps).
+var searchFields = map[string]map[string]bool{
+	"uuid":         {"eq": true, "neq": true, "in": true, "nin": true},
+	"name":         {"eq": true, "neq": true, "in": true, "nin": true},
+	"status":       {"eq": true, "neq": true, "in": true, "nin": true},
+	"appid":        {"eq": true, "neq": true, "in": true, "nin": true},
+	"execsystemid": {"eq": true, "neq": true, "in": true, "nin": true},
+	"tags":         {"contains": true, "ncontains": true, "in": true, "nin": true},
+}
+
+// searchReserved are query parameters that are not search conditions.
+var searchReserved = map[string]bool{"limit": true, "skip": true, "orderby": true, "computetotal": true,
+	"select": true, "listtype": true, "startafter": true}
+
+// handleJobSearch is GET /v3/jobs/search: <field>.<op>=<value> conditions,
+// ANDed. A list value is comma-separated. On the tags array, in/contains
+// match a job carrying any of the values (Postgres &&).
+func (s *Server) handleJobSearch(w http.ResponseWriter, r *http.Request) {
+	type cond struct {
+		field, op string
+		vals      []string
+	}
+	var conds []cond
+	for k, vs := range r.URL.Query() {
+		if searchReserved[strings.ToLower(k)] {
+			continue
+		}
+		field, op, ok := strings.Cut(k, ".")
+		ops, known := searchFields[strings.ToLower(field)]
+		if !ok || !known {
+			s.writeError(w, http.StatusBadRequest, "SEARCH_DB_NO_COLUMN Search column not found: "+field)
+			return
+		}
+		if !ops[strings.ToLower(op)] {
+			s.writeError(w, http.StatusBadRequest, fmt.Sprintf("SEARCH_DB_INVALID_SEARCH_OP Invalid search operator %s for column %s", op, field))
+			return
+		}
+		for _, v := range vs {
+			c := cond{field: strings.ToLower(field), op: strings.ToLower(op), vals: []string{v}}
+			if c.op != "eq" && c.op != "neq" {
+				c.vals = strings.Split(v, ",")
+			}
+			conds = append(conds, c)
+		}
+	}
+	match := func(j *Job) bool {
+		for _, c := range conds {
+			var have []string
+			switch c.field {
+			case "uuid":
+				have = []string{j.UUID}
+			case "name":
+				have = []string{j.Name}
+			case "status":
+				have = []string{j.Status}
+			case "appid":
+				have = []string{j.AppID}
+			case "execsystemid":
+				have = []string{j.ExecSystemID}
+			case "tags":
+				have = j.Tags
+			}
+			any := false
+			for _, h := range have {
+				if slices.Contains(c.vals, h) {
+					any = true
+				}
+			}
+			if any == (c.op == "neq" || c.op == "nin" || c.op == "ncontains") {
+				return false
+			}
+		}
+		return true
+	}
+	s.listJobs(w, r, match, "JOBS_SEARCH_RESULT_LIST_RETRIEVED Jobs search list for the user %s in the tenant %s retrieved.")
+}
+
+// listJobs answers /v3/jobs/list and /v3/jobs/search with the jobs that
+// pass match (all when nil).
+func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, match func(*Job) bool, msg string) {
 	user := userFrom(r)
 	limit, err1 := queryInt(r, "limit", 100)
 	skip, err2 := queryInt(r, "skip", 0)
@@ -1753,6 +1839,9 @@ func (s *Server) handleJobList(w http.ResponseWriter, r *http.Request) {
 	for _, js := range s.jobOrder {
 		j := js.job
 		if listType != "ALL_JOBS" && j.Owner != user {
+			continue
+		}
+		if match != nil && !match(&j) {
 			continue
 		}
 		all = append(all, jobListDTO{UUID: j.UUID, Name: j.Name, Owner: j.Owner, AppID: j.AppID, Created: j.Created,
@@ -1801,7 +1890,7 @@ func (s *Server) handleJobList(w http.ResponseWriter, r *http.Request) {
 		all = []jobListDTO{}
 	}
 	s.writeJava(w, http.StatusOK, "success",
-		fmt.Sprintf("JOBS_LIST_RETRIVED Jobs list for the user %s in the tenant %s retrived.", user, s.cfg.TenantID),
+		fmt.Sprintf(msg, user, s.cfg.TenantID),
 		all, map[string]any{"recordCount": len(all), "recordLimit": limit, "recordsSkipped": skip,
 			"orderBy": orderBy, "startAfter": nil, "totalCount": total})
 }

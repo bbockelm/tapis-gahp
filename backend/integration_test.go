@@ -3,18 +3,22 @@ package backend_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
 
 	"github.com/bbockelm/golang-gahp/blah"
+	"github.com/bbockelm/golang-gahp/blahtest"
 	"github.com/bbockelm/golang-gahp/client"
+	"github.com/bbockelm/golang-gahp/ratelimit"
 	"github.com/bbockelm/tapis-gahp/backend"
 	"github.com/bbockelm/tapis-gahp/internal/testenv"
 	"github.com/bbockelm/tapis-gahp/minitapis"
@@ -52,7 +56,9 @@ func gahp(t *testing.T, b blah.Backend) *blah.Client {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	srv := blah.NewServer(b, blah.Options{})
+	// Status changes must show within the tests' polling, not after the
+	// production cache TTL.
+	srv := blah.NewServer(b, blah.Options{StatusCacheTTL: 200 * time.Millisecond, StatusMinInterval: 50 * time.Millisecond})
 	go func() { _ = srv.Serve(context.Background(), inR, outW); outW.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -248,8 +254,11 @@ func TestTransientErrorsRecover(t *testing.T) {
 	if _, err := c.Status(context.Background(), id); err != nil {
 		t.Fatalf("status through a short outage: %v", err)
 	}
-	// A longer one reaches the gridmanager as an error.
-	e.mt.InjectFault(minitapis.Fault{PathPrefix: "/v3/jobs/", Method: http.MethodGet, Count: tapis.Retries + 1, Status: http.StatusBadGateway})
+	// A longer one reaches the gridmanager as an error, once the cached
+	// status has expired: the bulk query fails, and so does the per-job
+	// query it falls back to.
+	time.Sleep(300 * time.Millisecond)
+	e.mt.InjectFault(minitapis.Fault{PathPrefix: "/v3/jobs/", Method: http.MethodGet, Count: 2 * (tapis.Retries + 1), Status: http.StatusBadGateway})
 	if _, err := c.Status(context.Background(), id); err == nil {
 		t.Fatal("status during a long outage succeeded")
 	}
@@ -463,4 +472,142 @@ func TestManyTenantsOneGAHP(t *testing.T) {
 		t.Fatalf("default-tenant id %q (%v)", id2, err)
 	}
 	waitStatus(t, c, id2, blah.StatusCompleted)
+}
+
+// countingTransport counts requests by method and path shape.
+type countingTransport struct {
+	base http.RoundTripper
+	mu   sync.Mutex
+	gets map[string]int // "job", "search", "other"
+}
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	kind := "other"
+	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v3/jobs/search") && r.URL.Query().Has("uuid.in"):
+		kind = "search"
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v3/jobs/search"):
+		kind = "dedupe"
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v3/jobs/") && !strings.Contains(r.URL.Path[len("/v3/jobs/"):], "/"):
+		kind = "job"
+	}
+	c.mu.Lock()
+	c.gets[kind]++
+	c.mu.Unlock()
+	return c.base.RoundTrip(r)
+}
+
+func (c *countingTransport) count(kind string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gets[kind]
+}
+
+// The gridmanager polls each job; one search answers all of them.
+func TestBulkStatus(t *testing.T) {
+	e := newEnv(t)
+	tc := e.tapisClient()
+	ct := &countingTransport{base: tc.HTTP.Transport, gets: map[string]int{}}
+	tc.HTTP.Transport = ct
+	b := backend.New(tc, backend.Config{ExecSystemID: "hpc", AppID: "htcondor-runner", AppVersion: "1.0", StateDir: t.TempDir()})
+	c := gahp(t, b)
+	iwd := t.TempDir()
+	var ids []string
+	for i := range 20 {
+		id, err := c.Submit(context.Background(), submitAd(t, iwd, fmt.Sprintf(`Cmd = "/bin/sleep"; StageCmd = false; Args = "30"; JobDirectory = "home_bl_pool_bulk%d"`, i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	jobsBefore := ct.count("job")
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Status(context.Background(), id); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := ct.count("job") - jobsBefore; n != 0 {
+		t.Errorf("%d per-job GETs for 20 polls of running jobs", n)
+	}
+	if n := ct.count("search"); n < 1 || n > 2 {
+		t.Errorf("%d bulk searches for 20 polls", n)
+	}
+	if n := ct.count("dedupe"); n != 20 {
+		t.Errorf("%d repeated-submit checks for 20 submits", n)
+	}
+	for _, id := range ids {
+		if err := c.Cancel(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The gridmanager repeats a submit whose reply it lost: no second job.
+func TestRepeatedSubmitAdoptsTheJob(t *testing.T) {
+	e := newEnv(t)
+	iwd := t.TempDir()
+	blahtest.SubmitIsIdempotent(t, e.backend(t.TempDir()), submitAd(t, iwd, `Cmd = "/bin/sleep"; StageCmd = false; Args = "30"; JobDirectory = "home_bl_pool_schedd_7.0_1796"`))
+	// A different job with the same key hash cannot be adopted: the full
+	// key is compared (simulated by another key whose job exists).
+	b := e.backend(t.TempDir())
+	id1, err := b.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/sleep"; StageCmd = false; Args = "30"; JobDirectory = "home_bl_pool_schedd_8.0_1796"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := b.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/sleep"; StageCmd = false; Args = "30"; JobDirectory = "home_bl_pool_schedd_9.0_1796"`))
+	if err != nil || id1 == id2 {
+		t.Fatalf("different jobs shared an id: %s %s %v", id1, id2, err)
+	}
+	b.Cancel(context.Background(), id1)
+	b.Cancel(context.Background(), id2)
+}
+
+// A 429 with Retry-After holds every request to that tenant, and only
+// that tenant.
+func TestOverloadPausesTheTenant(t *testing.T) {
+	a, other := newEnv(t), newEnv(t)
+	tok, err := other.mt.IssueToken("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokFile := filepath.Join(t.TempDir(), "other.token")
+	writeFile(t, tokFile, tok+"\n", 0o600)
+	b := backend.New(a.tapisClient(), backend.Config{ExecSystemID: "hpc", AppID: "htcondor-runner", AppVersion: "1.0",
+		StateDir: t.TempDir(), RateLimit: &ratelimit.Options{RequestsPerSecond: 1000}})
+	iwd := t.TempDir()
+	id, err := b.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/sleep"; StageCmd = false; Args = "30"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.mt.InjectFault(minitapis.Fault{PathPrefix: "/v3/jobs/", Method: http.MethodGet, Count: 1, Status: http.StatusTooManyRequests,
+		Header: http.Header{"Retry-After": {"2"}}})
+	start := time.Now()
+	if _, err := b.Status(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 1900*time.Millisecond {
+		t.Errorf("status after a 429 with Retry-After: 2 took %v", d)
+	}
+	// Another tenant is not held: start a pause on a, then use other.
+	a.mt.InjectFault(minitapis.Fault{PathPrefix: "/v3/jobs/", Method: http.MethodGet, Count: 1, Status: http.StatusTooManyRequests,
+		Header: http.Header{"Retry-After": {"3"}}})
+	go func() { _, _ = b.Status(context.Background(), id) }()
+	time.Sleep(200 * time.Millisecond)
+	start = time.Now()
+	oid, err := b.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/true"; StageCmd = false; JobDirectory = "home_bl_pool_other";
+		TapisBaseUrl = "`+other.url+`"; TapisTokenFile = "`+tokFile+`"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Errorf("a submit to another tenant waited %v behind the first tenant's pause", d)
+	}
+	_ = oid
+	b.Cancel(context.Background(), id)
 }

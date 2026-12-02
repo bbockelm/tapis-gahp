@@ -135,6 +135,9 @@ same name.
 | `TAPIS_GAHP_STATE_DIR` | `~/.tapis_gahp` | Per-user cache of finished jobs |
 | `TAPIS_GAHP_CLEANUP` | true | Delete a job's remote directory after its outputs arrive |
 | `TAPIS_GAHP_MAX_TRANSFERS` | 8 | Concurrent file transfers per GAHP |
+| `TAPIS_GAHP_STATUS_CACHE_TTL` | 30 | Seconds a job's status is reused; one jobs search then refreshes every job polled. Negative: one query per job per poll |
+| `TAPIS_GAHP_MAX_REQUESTS_PER_SECOND` | 5 | Requests per second to each tenant (0: unlimited) |
+| `TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT` | 16 | Concurrent requests to each tenant (0: unlimited) |
 | `TAPIS_GAHP_SUBMIT_TIMEOUT` | 240 | Seconds a submit, uploads included, may take. Keep it below `GRIDMANAGER_GAHP_CALL_TIMEOUT` (300). |
 | `TAPIS_GAHP_LOG` | | Log file. Without one, warnings go to the gridmanager log. |
 | `TAPIS_GAHP_DEBUG` | false | Debug logging |
@@ -296,6 +299,18 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
   | `staging inputs took longer than ...` | Inputs did not upload within `TAPIS_GAHP_SUBMIT_TIMEOUT` |
   | `no Tapis execution system` / `no Tapis app` | Set `TAPIS_GAHP_EXEC_SYSTEM` / `TAPIS_GAHP_APP_ID`, or the job's `+remote_` override |
 
+- **Load on Tapis.** The gridmanager asks about each job about once a
+  minute. The GAHP answers queued and running jobs from one jobs search per
+  credential every `TAPIS_GAHP_STATUS_CACHE_TTL` seconds, and caps its
+  request rate to each tenant. A 429 or 503 with `Retry-After` from a tenant
+  holds every request to that tenant, and only that tenant, until then.
+  Each GAHP (one per user per schedd) has its own limit.
+- **Repeated submits.** Each Tapis job is tagged with a hash of the
+  gridmanager's `JobDirectory` and records the full value in its notes. A
+  submit the gridmanager repeats after a lost reply finds the live job and
+  returns it, so a crash at the wrong moment does not start a second job.
+  At startup the GAHP warns if `COLLECTOR_HOST` or
+  `GLOBAL_JOB_ID_WITH_TIME` make that name less than unique.
 - **Submit timeout.** Large inputs are uploaded during the submit. Inputs
   that take longer than `TAPIS_GAHP_SUBMIT_TIMEOUT` to upload fail the
   submit; stage large data on the execution system directly or pass it as a

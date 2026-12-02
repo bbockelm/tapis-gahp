@@ -474,7 +474,7 @@ The items below follow the service sources; the class or method is named.
 - **`HOST_EVAL($VAR)`** is evaluated against the minitapis process environment, not by `echo $VAR` over SSH as the job user.
 - **Timing.** Every status transition is delayed by `StepDelay`, and the process starts during SUBMITTING_JOB.
 - **Not implemented:**
-  - Jobs: `search`, `resubmit`, `hide`/`unhide`, `annotations`, `sendEvent`, subscriptions and notifications (subscriptions are only stored), sharing, DTN, `dynamicExecSystem`, tapis profiles and module loads.
+  - Jobs: `POST /v3/jobs/search` (GET is supported: `<field>.<op>=` on uuid, name, status, appId, execSystemId and tags), `resubmit`, `hide`/`unhide`, `annotations`, `sendEvent`, subscriptions and notifications (subscriptions are only stored), sharing, DTN, `dynamicExecSystem`, tapis profiles and module loads.
   - Job list: `startAfter`, and `orderBy` beyond `created`, `lastUpdated`, `name`, `status`, `uuid` and `appId`.
   - Files: move and copy, `/v3/files/transfers`, `utils/linux` (chmod), and the `range` and `more` download headers.
   - Apps and Systems: update, delete and permissions.

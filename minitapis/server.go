@@ -387,6 +387,7 @@ func (s *Server) routes() {
 	// Jobs.
 	m.HandleFunc("POST /v3/jobs/submit", s.auth(s.handleSubmit))
 	m.HandleFunc("GET /v3/jobs/list", s.auth(s.handleJobList))
+	m.HandleFunc("GET /v3/jobs/search", s.auth(s.handleJobSearch))
 	m.HandleFunc("GET /v3/jobs/{uuid}", s.auth(s.handleGetJob))
 	m.HandleFunc("GET /v3/jobs/{uuid}/status", s.auth(s.handleJobStatus))
 	m.HandleFunc("GET /v3/jobs/{uuid}/history", s.auth(s.handleJobHistory))
@@ -483,6 +484,8 @@ type Fault struct {
 	Body string
 	// Delay, if set, is slept before responding (useful for client timeouts).
 	Delay time.Duration
+	// Header is added to the response (e.g. Retry-After on a 429).
+	Header http.Header
 }
 
 type faultState struct {
@@ -533,6 +536,11 @@ func (s *Server) takeFault(r *http.Request) *Fault {
 func writeFault(w http.ResponseWriter, f *Fault, s *Server) {
 	if f.Delay > 0 {
 		time.Sleep(f.Delay)
+	}
+	for k, vs := range f.Header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
 	}
 	if f.Body != "" {
 		w.WriteHeader(f.Status)

@@ -626,3 +626,36 @@ func TestJobHelpersSubmitJSON(t *testing.T) {
 		t.Errorf("GetJob: %v %+v", ok, j)
 	}
 }
+
+func TestJobSearch(t *testing.T) {
+	e := newTestEnv(t)
+	e.setupZip("BATCH")
+	a := e.submit(jobReq(map[string]any{"tags": []string{"htcondor", "htcondor-key-aaa"}})).UUID
+	b := e.submit(jobReq(map[string]any{"tags": []string{"htcondor", "htcondor-key-bbb"}})).UUID
+	uuids := func(q string) string {
+		env := e.call("GET", "/v3/jobs/search?"+q, nil, 200)
+		var l []struct{ UUID string }
+		if err := json.Unmarshal(env.Result, &l); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, j := range l {
+			out = append(out, j.UUID)
+		}
+		slices.Sort(out)
+		return strings.Join(out, ",")
+	}
+	both := []string{a, b}
+	slices.Sort(both)
+	if got := uuids("tags.contains=htcondor-key-aaa"); got != a {
+		t.Errorf("tags.contains: %s", got)
+	}
+	if got := uuids("uuid.in=" + a + "," + b); got != strings.Join(both, ",") {
+		t.Errorf("uuid.in: %s", got)
+	}
+	if got := uuids("tags.contains=htcondor-key-aaa&status.nin=FINISHED,CANCELLED,FAILED&uuid.eq=" + b); got != "" {
+		t.Errorf("conditions are ANDed: %s", got)
+	}
+	e.call("GET", "/v3/jobs/search?bogus.eq=1", nil, 400)
+	e.call("GET", "/v3/jobs/search?tags.eq=x", nil, 400)
+}
