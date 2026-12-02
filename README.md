@@ -82,6 +82,9 @@ own web pages.
 - [docs/tacc.md](docs/tacc.md): from nothing to a job on Stampede3.
 - [docs/glideinwms.md](docs/glideinwms.md): GlideinWMS glideins at TACC,
   through an HTCondor-CE.
+- [docs/annex.md](docs/annex.md): the Stampede3 Annex site app: a user
+  adds Stampede3 nodes to an access point for their own jobs, from the
+  HTCondor API server's web pages.
 - [DESIGN.md](DESIGN.md): how it works, and what is done and not done.
 
 ## Development
@@ -92,6 +95,7 @@ make race      # all tests with the race detector
 make e2e       # stock HTCondor in docker -> tapis_gahp -> minitapis
 make e2e-glideinwms  # GlideinWMS factory and frontend -> HTCondor-CE -> tapis_gahp (slow)
 make packages  # RPM and DEB in dist/ (nfpm; see the Makefile)
+make annex-bundle  # the site app, dist/tapis-annex.zip and its .sha256
 ```
 
 `make race` includes `test/condor`, which starts a mini HTCondor pool
