@@ -62,6 +62,15 @@ func releaseDir(t *testing.T) string {
 	return filepath.Dir(filepath.Dir(master))
 }
 
+// libexecDir is where HTCondor's helper programs are: a tarball or build
+// keeps them in libexec, the Linux packages in libexec/condor.
+func libexecDir(release string) string {
+	if st, err := os.Stat(filepath.Join(release, "libexec", "condor")); err == nil && st.IsDir() {
+		return filepath.Join(release, "libexec", "condor")
+	}
+	return filepath.Join(release, "libexec")
+}
+
 func freePort(t *testing.T) int {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -138,6 +147,7 @@ func newAP(t *testing.T) *ap {
 	a.config = filepath.Join(a.dir, "condor_config")
 	writeFile(t, a.config, fmt.Sprintf(`
 RELEASE_DIR = %[1]s
+LIBEXEC = %[6]s
 LOCAL_DIR = %[2]s
 LOG = $(LOCAL_DIR)/log
 SPOOL = $(LOCAL_DIR)/spool
@@ -180,7 +190,7 @@ ALLOW_ADVERTISE_STARTD = condor@%[5]s
 
 # docs/annex.md: users may advertise startds to the collector.
 COLLECTOR.ALLOW_ADVERTISE_STARTD = $(ALLOW_ADVERTISE_STARTD) *@$(UID_DOMAIN)
-`, a.release, a.dir, a.port, scheddKey, domain), 0o644)
+`, a.release, a.dir, a.port, scheddKey, domain, libexecDir(a.release)), 0o644)
 	writeFile(t, filepath.Join(a.dir, "condor_config.local"), "", 0o644)
 
 	key := make([]byte, 32)
@@ -352,6 +362,7 @@ func startPilot(t *testing.T, a *ap, token, extra string) (*exec.Cmd, string) {
 	// make-personal-from-tarball's part: where things are.
 	writeFile(t, config, fmt.Sprintf(`
 RELEASE_DIR = %s
+LIBEXEC = %s
 LOCAL_DIR = %s
 LOG = $(LOCAL_DIR)/log
 SPOOL = $(LOCAL_DIR)/spool
@@ -360,7 +371,7 @@ LOCK = $(LOCAL_DIR)/lock
 RUN = $(LOCAL_DIR)/lock
 LOCAL_CONFIG_DIR = $(LOCAL_DIR)/config.d
 NETWORK_INTERFACE = 127.0.0.1
-`, a.release, local), 0o644)
+`, a.release, libexecDir(a.release), local), 0o644)
 	a.pilot = filepath.Join(local, "log")
 	return startMaster(t, config), local
 }
