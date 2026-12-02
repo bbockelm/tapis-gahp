@@ -41,6 +41,7 @@ type ap struct {
 	release string
 	master  *exec.Cmd
 	schedd  string // the schedd's Name, SCHEDD_NAME@<this host's name>
+	pilot   string // the pilot's log directory, once started
 }
 
 func releaseDir(t *testing.T) string {
@@ -247,13 +248,17 @@ func (a *ap) waitFor(what string, ok func() bool) {
 
 func (a *ap) logTail() string {
 	var b strings.Builder
-	for _, name := range []string{"SchedLog", "CollectorLog"} {
-		data, _ := os.ReadFile(filepath.Join(a.dir, "log", name))
+	logs := []string{filepath.Join(a.dir, "log", "SchedLog"), filepath.Join(a.dir, "log", "CollectorLog")}
+	if a.pilot != "" {
+		logs = append(logs, filepath.Join(a.pilot, "MasterLog"), filepath.Join(a.pilot, "StartLog"))
+	}
+	for _, path := range logs {
+		data, _ := os.ReadFile(path)
 		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-		if len(lines) > 30 {
-			lines = lines[len(lines)-30:]
+		if len(lines) > 40 {
+			lines = lines[len(lines)-40:]
 		}
-		fmt.Fprintf(&b, "--- %s\n%s\n", name, strings.Join(lines, "\n"))
+		fmt.Fprintf(&b, "--- %s\n%s\n", path, strings.Join(lines, "\n"))
 	}
 	return b.String()
 }
@@ -356,6 +361,7 @@ RUN = $(LOCAL_DIR)/lock
 LOCAL_CONFIG_DIR = $(LOCAL_DIR)/config.d
 NETWORK_INTERFACE = 127.0.0.1
 `, a.release, local), 0o644)
+	a.pilot = filepath.Join(local, "log")
 	return startMaster(t, config), local
 }
 
