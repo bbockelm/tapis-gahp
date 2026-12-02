@@ -244,7 +244,9 @@ func TestTransientErrorsRecover(t *testing.T) {
 	e := newEnv(t)
 	c := gahp(t, e.backend(t.TempDir()))
 	iwd := t.TempDir()
-	writeFile(t, iwd+"/job.sh", "#!/bin/sh\necho ok\n", 0o755)
+	// Still running through both outages: a finished, delivered job is
+	// answered from the local record without asking Tapis at all.
+	writeFile(t, iwd+"/job.sh", "#!/bin/sh\nsleep 3\necho ok\n", 0o755)
 	id, err := c.Submit(context.Background(), submitAd(t, iwd, `Cmd = "`+iwd+`/job.sh"; Out = "out"`))
 	if err != nil {
 		t.Fatal(err)
