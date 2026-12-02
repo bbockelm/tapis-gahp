@@ -8,6 +8,7 @@
 //	TAPIS_LIVE_APP=htcondor-runner-<you> \
 //	TAPIS_LIVE_PROJECT=<charge code> \
 //	TAPIS_LIVE_QUEUE=skx-dev \
+//	TAPIS_LIVE_CPUS=48 \
 //	go test -v -timeout 3h ./test/live
 //
 // The credential is ~/.tapis/credential.json (tapis-token login), or
@@ -46,6 +47,10 @@ func TestHelloOnTheExecutionSystem(t *testing.T) {
 	queue := os.Getenv("TAPIS_LIVE_QUEUE")
 	if queue == "" {
 		queue = "skx-dev"
+	}
+	cpus := os.Getenv("TAPIS_LIVE_CPUS")
+	if cpus == "" {
+		cpus = "48" // a whole skx node, which Stampede3 charges anyway
 	}
 	cred := os.Getenv("TAPIS_LIVE_CREDENTIAL_FILE")
 	if cred == "" {
@@ -122,8 +127,9 @@ log = hello.log
 batch_queue = %s
 batch_project = %s
 batch_runtime = 600
++remote_RequestCpus = %s
 queue
-`, queue, project), 0o644)
+`, queue, project, cpus), 0o644)
 
 	run := func(name string, args ...string) string {
 		c := exec.Command(name, args...)
@@ -170,6 +176,9 @@ queue
 	t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	if !strings.Contains(string(stdout), "args: first second arg") {
 		t.Errorf("stdout %q", stdout)
+	}
+	if !strings.Contains(string(stdout), ", "+cpus+" cpus") {
+		t.Errorf("the job did not get the %s CPUs it asked for: %q", cpus, stdout)
 	}
 	if string(result) != "SENT FROM THE ACCESS POINT\n" {
 		t.Errorf("result.txt %q", result)
