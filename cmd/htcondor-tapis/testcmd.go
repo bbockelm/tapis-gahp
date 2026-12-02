@@ -24,7 +24,18 @@ import (
 // output, so files are checked both ways.
 const testScript = `#!/bin/sh
 echo "ran on $(hostname) at $(date -u +%FT%TZ)"
-echo "slurm job ${SLURM_JOB_ID:-?} in ${SLURM_JOB_PARTITION:-?}, account ${SLURM_JOB_ACCOUNT:-?}, $(nproc) cpus"
+echo "slurm job ${SLURM_JOB_ID:-?} in ${SLURM_JOB_PARTITION:-?}, account ${SLURM_JOB_ACCOUNT:-?}"
+cpus=$(grep Cpus_allowed_list /proc/self/status 2>/dev/null | cut -f2)
+echo "cpus: slurm ${SLURM_CPUS_ON_NODE:-?} on this node (${SLURM_NTASKS:-?} tasks), usable ${cpus:-?}, nproc $(nproc) (OMP_NUM_THREADS=${OMP_NUM_THREADS:-unset})"
+mem=
+cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+if [ -n "$cg" ] && [ -r "/sys/fs/cgroup$cg/memory.max" ]; then
+	mem=$(cat "/sys/fs/cgroup$cg/memory.max")
+else
+	cg=$(sed -n 's/^[0-9]*:memory://p' /proc/self/cgroup 2>/dev/null)
+	[ -n "$cg" ] && mem=$(cat "/sys/fs/cgroup/memory$cg/memory.limit_in_bytes" 2>/dev/null)
+fi
+echo "memory: slurm ${SLURM_MEM_PER_NODE:-?} MB per node, cgroup limit ${mem:-?} bytes"
 tr a-z A-Z < input.txt > result.txt
 `
 

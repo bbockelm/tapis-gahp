@@ -95,8 +95,11 @@ flags:`)
 		return report(checks)
 	}
 	gahp := get("TAPIS_GAHP")
-	if st, err := os.Stat(gahp); gahp == "" || err != nil || st.Mode()&0o111 == 0 {
-		add(setup.Check{Name: "TAPIS_GAHP", Detail: fmt.Sprintf("%q is not an executable", gahp), Fix: "install the tapis-gahp package, or set TAPIS_GAHP = /usr/libexec/condor/tapis_gahp"})
+	const gahpFix = "install the tapis-gahp package, or set TAPIS_GAHP = /usr/libexec/condor/tapis_gahp"
+	if gahp == "" {
+		add(setup.Check{Name: "TAPIS_GAHP", Detail: "not set in the HTCondor configuration", Fix: gahpFix})
+	} else if st, err := os.Stat(gahp); err != nil || st.Mode()&0o111 == 0 {
+		add(setup.Check{Name: "TAPIS_GAHP", Detail: gahp + " is not an executable", Fix: gahpFix})
 	} else {
 		add(setup.Check{Name: "TAPIS_GAHP", OK: true, Detail: gahp})
 	}
@@ -104,14 +107,14 @@ flags:`)
 	if v := get("TAPIS_GAHP_BASE_URL"); v != "" && strings.TrimRight(v, "/") != strings.TrimRight(base, "/") {
 		mismatch = append(mismatch, "TAPIS_GAHP_BASE_URL is "+v+", the credential is for "+base)
 	}
-	if v := get("TAPIS_GAHP_EXEC_SYSTEM"); v != "" && v != *system {
+	if v := setup.Expand(get("TAPIS_GAHP_EXEC_SYSTEM"), user); v != "" && v != *system {
 		mismatch = append(mismatch, "TAPIS_GAHP_EXEC_SYSTEM is "+v)
 	}
 	appID := *app
 	if appID == "" {
 		appID = "htcondor-runner-" + user
 	}
-	if v := get("TAPIS_GAHP_APP_ID"); v != "" && v != appID {
+	if v := setup.Expand(get("TAPIS_GAHP_APP_ID"), user); v != "" && v != appID {
 		mismatch = append(mismatch, "TAPIS_GAHP_APP_ID is "+v)
 	}
 	if v := get("TAPIS_GAHP_APP_VERSION"); v != "" && v != runnerapp.Version {

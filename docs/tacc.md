@@ -132,8 +132,9 @@ condor_submit hello.sub
   `TAPIS_GAHP`; each failure says how to fix it.
 - `test` starts `tapis_gahp` itself, submits a small job through it (as
   HTCondor would, without HTCondor), and reports each step: queued,
-  running, completed, the node it ran on, and whether its output file came
-  back. It uses a few node-minutes; Ctrl-C removes the job.
+  running, completed, the node it ran on, the CPUs and memory Slurm gave
+  it, and whether its output file came back. It uses a few node-minutes;
+  Ctrl-C removes the job.
 
 ## Optional: administrator defaults
 
@@ -148,15 +149,17 @@ TAPIS_GAHP_APP_ID = htcondor-runner-{tapis_user}
 
 `{tapis_user}` is each job owner's Tapis username. See [admin.md](admin.md).
 
-## What the first job showed
+## On Stampede3
 
-- Uploads into a new job directory work; Jobs accepts the `rootDir`-relative
-  job directory; the job's notes come back intact (the GAHP fetched the
-  outputs they list).
-- The wrapper runs under the `ZIP` runtime and reports the exit code. A
-  non-zero exit has not been tried at TACC yet.
-- Without `+remote_RequestCpus` the job got one CPU (`nproc` = 1) of a
-  node charged in full.
+- **Cores.** With `+remote_RequestCpus = 48` the job has all 48 cores of
+  an `skx` node, but TACC sets `OMP_NUM_THREADS=1`, so `nproc` and OpenMP
+  programs see one. Set `environment = "OMP_NUM_THREADS=48"` for OpenMP.
+- **Memory.** Without `request_memory`, Tapis asks Slurm for 100 MB
+  (`--mem=100M`). Stampede3 does not enforce it (nodes are whole), but
+  other systems may; set `request_memory` to what the job needs.
+- **Permissions.** TACC accounts create files and directories readable by
+  the owner only; `tapis_gahp` also makes each job directory owner-only.
+- A non-zero exit code has not been tried at TACC yet.
 
 ## Calling the API yourself
 
