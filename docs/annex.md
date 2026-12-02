@@ -101,8 +101,12 @@ HTTP_API_CONNECTOR_SITE_TACC_GROUPS = *
 
 ```
 HTTP_API_JOB_IDTOKEN_SCOPES = READ, WRITE, ADVERTISE_STARTD
+HTTP_API_JOB_IDTOKEN_GROUPS = annex-users
 # HTTP_API_JOB_IDTOKEN_MAX_LIFETIME = 604800
 ```
+
+`HTTP_API_JOB_IDTOKEN_GROUPS` names who may launch pilots (`*` for every
+signed-in user); unset, nobody may.
 
 The app asks for a token valid for the pilot's hours plus three days of
 queue wait, at most seven days; a server with a lower
