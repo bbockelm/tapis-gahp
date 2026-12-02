@@ -492,6 +492,13 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 			s.authMsg(user), id, target, sys.DefaultAuthnMethod))
 		return
 	}
+	for _, na := range s.cfg.NoAccount {
+		if na == target || na == target+"@"+sys.Host {
+			s.writeError(w, http.StatusBadRequest, fmt.Sprintf("SYSAPI_CRED_VALID_FAIL Credential validation failed. %s System: %s User: %s AuthnMethod: TMS_KEYS Message: TMS could not create keys: user %s has no account on host %s",
+				s.authMsg(user), id, target, target, sys.Host))
+			return
+		}
+	}
 	s.mu.Lock()
 	s.creds[id+"/"+target] = true
 	s.mu.Unlock()

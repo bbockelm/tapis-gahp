@@ -110,6 +110,11 @@ type Config struct {
 	// (POST /v3/systems/credential/{id}/user/{user}), as on a real host.
 	RequireCredentials bool
 
+	// NoAccount lists users with no account on a host, as "user" (every
+	// host) or "user@host": creating their TMS keys there fails, as at
+	// TACC for someone who has never logged in to the machine.
+	NoAccount []string
+
 	// Version is reported in response envelopes (default DefaultVersion).
 	Version string
 

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/PelicanPlatform/classad/classad"
@@ -90,6 +91,11 @@ type Spec struct {
 	// CreddService and CreddHandle name the job's credential in the credd
 	// (TapisCreddService, TapisCreddHandle), e.g. one per frontend.
 	CreddService, CreddHandle string
+	// SetupFrom and SetupRoot ask the GAHP to make the job owner's
+	// execution system and runner app when they are missing, as
+	// htcondor-tapis setup --from SetupFrom --root SetupRoot does
+	// (TapisSetupFrom, TapisSetupRoot).
+	SetupFrom, SetupRoot string
 
 	// PrivateInputs are the remote paths of input files only their owner
 	// can read on the access point (FindPrivateInputs). An upload to Tapis
@@ -277,8 +283,19 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	if s.TokenFile != "" && (s.CreddService != "" || s.CreddHandle != "") {
 		return nil, fmt.Errorf("set TapisTokenFile or TapisCreddService/TapisCreddHandle, not both")
 	}
+	s.SetupFrom = strings.TrimSpace(str(ad, "TapisSetupFrom"))
+	s.SetupRoot = strings.TrimSpace(str(ad, "TapisSetupRoot"))
+	if s.SetupFrom != "" && !tapisID.MatchString(s.SetupFrom) {
+		return nil, fmt.Errorf("TapisSetupFrom %q is not a Tapis system id", s.SetupFrom)
+	}
+	if s.SetupRoot != "" && (!path.IsAbs(s.SetupRoot) || strings.ContainsAny(s.SetupRoot, "\x00\n")) {
+		return nil, fmt.Errorf("TapisSetupRoot must be an absolute path (your $SCRATCH), got %q", s.SetupRoot)
+	}
 	return s, nil
 }
+
+// tapisID is the shape of a Tapis system id.
+var tapisID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // shellQuote quotes s for POSIX sh.
 func shellQuote(s string) string {

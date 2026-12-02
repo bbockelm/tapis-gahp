@@ -104,7 +104,12 @@ TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
 ```
 
 Everything else can come from the job, so users need nothing more from the
-administrator. `condor_reconfig` is enough; running GAHPs pick up changes
+administrator.
+
+An HTCondor with the `tapis` grid type also runs `TAPIS_GAHP` for
+`grid_resource = tapis <tenant URL> [<system>]`, passing the tenant and
+system as arguments. They override `TAPIS_GAHP_BASE_URL` and
+`TAPIS_GAHP_EXEC_SYSTEM`; the job's own attributes override them. `condor_reconfig` is enough; running GAHPs pick up changes
 when the gridmanager restarts them.
 
 ## Submitting jobs
@@ -175,6 +180,7 @@ point reaches several tenants, systems or allocations.
 | `+remote_TapisExecSystemId` | `TAPIS_GAHP_EXEC_SYSTEM` |
 | `+remote_TapisAppId`, `+remote_TapisAppVersion` | `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` |
 | `+remote_TapisStagingDir` | `TAPIS_GAHP_STAGING_DIR` |
+| `+remote_TapisSetupFrom`, `+remote_TapisSetupRoot` | `TAPIS_GAHP_SETUP_FROM`, `TAPIS_GAHP_SETUP_ROOT` (below) |
 
 A job's tenant and credential are recorded in its job id
 (`GridJobId = batch tapis tapis/<uuid>?base=...&file=...`, or
@@ -183,6 +189,39 @@ it was submitted), so status and removal reach the right tenant with the
 right credential after a restart.
 A credential file and a credd handle are not both allowed, and a tenant
 other than the GAHP's needs a credential of its own.
+
+### Setup at submit
+
+A job can have `tapis_gahp` do what `htcondor-tapis setup` does, for users
+who cannot run it (a browser user of the HTTP API server):
+
+```
++remote_TapisSetupFrom = "stampede3-tapis"
++remote_TapisSetupRoot = "/scratch/02597/alice"
+```
+
+At submit, with the job's own credential, `tapis_gahp` makes whatever is
+missing: the execution system `stampede3-<tapis user>` (a copy of
+`TapisSetupFrom` with rootDir `TapisSetupRoot`), the user's TMS SSH
+credential on it, and the runner app `htcondor-runner-<tapis user>`.
+A system that exists keeps its own rootDir, so `TapisSetupRoot` is needed
+only to create one. A job that names `TapisExecSystemId` or
+`TapisAppId` gets those set up instead.
+
+- Setups for one Tapis user run one at a time, within a GAHP and, through a
+  lock file in `TAPIS_GAHP_STATE_DIR`, across GAHPs. A setup that
+  succeeded is not checked again for an hour.
+- A failed setup holds the job with the reason, e.g. `setting up Tapis for
+  alice (system stampede3-alice copied from stampede3-tapis, app
+  htcondor-runner-alice): creating your SSH credential on stampede3-alice
+  with TACC's key service (... your account on the host must exist: log in
+  once over SSH): ...`. After fixing the cause, `condor_release` tries
+  again.
+- Administrator defaults: `TAPIS_GAHP_SETUP_FROM` and
+  `TAPIS_GAHP_SETUP_ROOT` (which may hold `{tapis_user}`). A job's own
+  `TapisSetupFrom` names the system it makes ahead of
+  `TAPIS_GAHP_EXEC_SYSTEM`; the administrator's default comes after it and
+  after the owner's `setup.json`.
 
 ### Administrator defaults (optional)
 
@@ -220,6 +259,8 @@ same name.
 | `TAPIS_GAHP_USERNAME`, `TAPIS_GAHP_PASSWORD_FILE` | | Password grant, for service accounts only |
 | `TAPIS_GAHP_EXEC_SYSTEM` | `setup.json` | Default execution system; `{tapis_user}` is replaced |
 | `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | `setup.json`, else `htcondor-runner-{tapis_user}` | The runner app; version defaults to the latest |
+| `TAPIS_GAHP_SETUP_FROM` | | System to copy when a job's owner has no execution system or runner app; they are made at submit ([Setup at submit](#setup-at-submit)) |
+| `TAPIS_GAHP_SETUP_ROOT` | | rootDir of a system `TAPIS_GAHP_SETUP_FROM` makes; `{tapis_user}` is replaced |
 | `TAPIS_GAHP_STAGING_DIR` | `htcondor-jobs` | Job directories, relative to the system's `rootDir` |
 | `TAPIS_GAHP_STATE_DIR` | `~/.tapis_gahp` | Per-user cache of finished jobs, and records of uploads under way |
 | `TAPIS_GAHP_CLEANUP` | true | Delete a job's remote directory after its outputs arrive |
@@ -418,6 +459,7 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
   | `staging inputs took longer than ... and cannot continue in the background` | The submit ad has no `JobDirectory`, or the GAHP has no `TAPIS_GAHP_STATE_DIR` |
   | `tapis_gahp has no record of staging this job's inputs ...` | The staging record was lost (`TAPIS_GAHP_STATE_DIR` removed or changed) and Tapis has no job for it |
   | `no Tapis execution system` / `no Tapis app` | The owner has not run `htcondor-tapis setup`; or set `TAPIS_GAHP_EXEC_SYSTEM` / `TAPIS_GAHP_APP_ID`, or the job's `+remote_` attribute |
+  | `setting up Tapis for ...` | A [setup at submit](#setup-at-submit) failed; the rest says which step and why |
 
 - **Load on Tapis.** The gridmanager asks about each job about once a
   minute. The GAHP answers queued and running jobs from one jobs search per

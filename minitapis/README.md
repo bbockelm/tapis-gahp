@@ -97,6 +97,8 @@ creates one, as `CredUtils.createCredentialForUser` does: the system must be `LI
 `effectiveUserId: ${apiUserId}`, and the new keys are checked with the system's
 `defaultAuthnMethod`, so only a `TMS_KEYS` system keeps them (a `PKI_KEYS` one gets
 `SYSAPI_CRED_VALID_FAIL`, as at TACC). Only `createTmsKeys=true` credentials are supported.
+`Config.NoAccount` lists users (`user`, or `user@host`) with no account on a host, whose TMS keys
+cannot be made there.
 
 ## Seed config
 
