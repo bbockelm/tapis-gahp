@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,9 +71,15 @@ func gahp(t *testing.T, b blah.Backend) *blah.Client {
 	return &blah.Client{Client: gc}
 }
 
+var adSeq atomic.Int64
+
+// submitAd builds a submit ad. Each gets its own JobDirectory, as distinct
+// jobs do (a shared one is a repeated submit, and is adopted); extra may
+// set one to say "the same job again".
 func submitAd(t *testing.T, iwd, extra string) *classad.ClassAd {
 	t.Helper()
-	ad, err := classad.Parse(`[gridtype = "tapis"; Iwd = "` + iwd + `"; JobDirectory = "home_bl_pool_job1"; ` + extra + `]`)
+	jobDir := fmt.Sprintf("home_bl_pool_schedd_%d.0_1796", adSeq.Add(1))
+	ad, err := classad.Parse(`[gridtype = "tapis"; Iwd = "` + iwd + `"; JobDirectory = "` + jobDir + `"; ` + extra + `]`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +366,9 @@ func TestManyConcurrentJobs(t *testing.T) {
 	errs := make(chan error, n)
 	for i := range n {
 		go func() {
-			ad := submitAd(t, iwd, `Cmd = "/bin/echo"; StageCmd = false; Arguments = "job `+string(rune('a'+i))+`"; Out = "out.`+string(rune('a'+i))+`"`)
+			// Distinct jobs have distinct JobDirectory values; a shared one
+			// would rightly be adopted as a repeated submit.
+			ad := submitAd(t, iwd, `Cmd = "/bin/echo"; StageCmd = false; Arguments = "job `+string(rune('a'+i))+`"; Out = "out.`+string(rune('a'+i))+`"; JobDirectory = "home_bl_pool_many`+string(rune('a'+i))+`"`)
 			id, err := c.Submit(context.Background(), ad)
 			ids[i] = id
 			errs <- err
