@@ -171,6 +171,13 @@ route sets it and `SMPGranularity` to a pilot's `xcount`.
   `CREDD_GET_TOKEN`, which returns only the caller's own). The GAHP refreshes
   either in place. A refresh does not invalidate the refresh token used, so
   GAHPs sharing a credential need no coordination.
+- **Where tokens go.** A credential bundle is used only with its own
+  tenant, and a bare access-token file only with the tenant its `iss`
+  claim names; anything else is refused before a request is made. A job
+  may name an `https` tenant (or one in `TAPIS_GAHP_ALLOWED_BASE_URLS`,
+  which, when set, is the whole list). The client follows redirects only
+  within the tenant's scheme and host, and job directories are made
+  owner-only before inputs are uploaded.
 - **Access tokens only:** `htcondor-tapis refresh --daemon
   --access-token-out F` keeps a token file fresh on another host (e.g. a
   GlideinWMS frontend); the GAHP re-reads it when it changes.

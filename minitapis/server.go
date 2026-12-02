@@ -42,7 +42,10 @@ type Config struct {
 	// TenantID is the single tenant served (default "dev").
 	TenantID string
 
-	// Issuer is the JWT "iss" claim (default "https://<tenant>.tapis.io/v3/tokens").
+	// Issuer is the JWT "iss" claim. By default it is <the URL the request
+	// came to>/v3/tokens, as a real tenant's tokens name the tenant; tokens
+	// minted without a request (IssueToken) use SetIssuer's value, else
+	// "https://<tenant>.tapis.io/v3/tokens".
 	Issuer string
 
 	// TokenTTL is the tenant's default_access_token_ttl: the access-token
@@ -134,6 +137,7 @@ type Server struct {
 	wg     sync.WaitGroup
 
 	mu        sync.Mutex
+	issuer    string // SetIssuer
 	users     map[string]string
 	systems   map[string]*System
 	apps      map[string][]*App // id -> versions in creation order
@@ -170,9 +174,6 @@ func New(cfg Config) (*Server, error) {
 	cfg.DataDir = abs
 	if cfg.TenantID == "" {
 		cfg.TenantID = "dev"
-	}
-	if cfg.Issuer == "" {
-		cfg.Issuer = "https://" + cfg.TenantID + ".tapis.io/v3/tokens"
 	}
 	if cfg.TokenTTL <= 0 {
 		cfg.TokenTTL = 4 * time.Hour

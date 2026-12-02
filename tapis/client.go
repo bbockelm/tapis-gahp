@@ -115,8 +115,22 @@ func New(baseURL string, tokens TokenSource) *Client {
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		Tokens:  tokens,
-		HTTP:    &http.Client{Transport: tr},
+		HTTP:    &http.Client{Transport: tr, CheckRedirect: sameOriginRedirect},
 	}
+}
+
+// sameOriginRedirect follows a redirect only to the same scheme and host.
+// net/http keeps custom headers (X-Tapis-Token) across a redirect to
+// another host, and a 307 or 308 re-sends a token grant's body.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	from := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, from.Scheme) || !strings.EqualFold(req.URL.Host, from.Host) {
+		return fmt.Errorf("refusing a redirect from %s://%s to %s://%s", from.Scheme, from.Host, req.URL.Scheme, req.URL.Host)
+	}
+	return nil
 }
 
 // Invalidator is implemented by token sources that can drop a cached token
@@ -647,6 +661,9 @@ func (c *Client) GetJob(ctx context.Context, uuid string) (*Job, error) {
 	var j Job
 	if err := c.call(ctx, http.MethodGet, "/v3/jobs/"+url.PathEscape(uuid), nil, &j); err != nil {
 		return nil, err
+	}
+	if j.UUID != uuid {
+		return nil, fmt.Errorf("asked for job %s, the server returned job %q", uuid, j.UUID)
 	}
 	return &j, nil
 }

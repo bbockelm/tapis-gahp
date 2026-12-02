@@ -41,6 +41,7 @@ func New(t testing.TB, cfg minitapis.Config) *Tenant {
 	}
 	t.Cleanup(mt.Close)
 	ts := httptest.NewServer(mt)
+	mt.SetIssuer(ts.URL + "/v3/tokens")
 	t.Cleanup(ts.Close)
 
 	if err := mt.CreateSystemJSON("alice", []byte(`{"id":"hpc","systemType":"LINUX","host":"hpc",
