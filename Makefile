@@ -3,7 +3,7 @@ GOARCH ?= $(shell $(GO) env GOARCH)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: all build build-release linux test race vet e2e e2e-glideinwms rpm deb packages clean
+.PHONY: all build build-release linux test race vet e2e e2e-glideinwms rpm deb packages annex-bundle clean
 
 all: build
 
@@ -76,6 +76,12 @@ deb:
 
 packages: build-release
 	$(MAKE) rpm deb
+
+# The Stampede3 Annex site app: dist/tapis-annex.zip and its .sha256
+# (docs/annex.md). REVISION defaults to the commit.
+REVISION ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+annex-bundle:
+	$(GO) run ./cmd/annex-bundle -o dist -version "$(VERSION)" -revision "$(REVISION)"
 
 clean:
 	rm -rf bin dist $(PKG_STAGE)

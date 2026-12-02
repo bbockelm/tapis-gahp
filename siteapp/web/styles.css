@@ -1,0 +1,244 @@
+:root {
+  --bg: #f7f7f5;
+  --fg: #1d1d1b;
+  --muted: #5d5d58;
+  --card: #ffffff;
+  --line: #d9d9d4;
+  --accent: #1f5f99;
+  --accent-fg: #ffffff;
+  --ok: #1e7a3c;
+  --warn: #8a5a00;
+  --bad: #b3261e;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --fg: #ececea;
+    --muted: #a3a39d;
+    --card: #21211f;
+    --line: #3a3a37;
+    --accent: #6aa7e0;
+    --accent-fg: #0e1a26;
+    --ok: #6cc58a;
+    --warn: #e2b45a;
+    --bad: #f08a80;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 1.6rem;
+}
+
+h2 {
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+}
+
+section {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+  margin-top: 16px;
+}
+
+.lede {
+  margin: 0 0 4px;
+}
+
+.muted,
+small {
+  color: var(--muted);
+}
+
+small {
+  display: block;
+  font-size: 0.85rem;
+  margin-top: 2px;
+}
+
+code {
+  font-size: 0.9em;
+}
+
+.banner {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+}
+
+.banner.error {
+  color: var(--bad);
+}
+
+.banner.warn {
+  color: var(--warn);
+}
+
+.banner.ok {
+  color: var(--ok);
+}
+
+.status-row,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.actions {
+  margin-top: 16px;
+}
+
+.pill {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+
+.pill.ok {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.pill.warn {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.pill.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px 16px;
+}
+
+label {
+  display: block;
+  font-weight: 600;
+}
+
+label.inline {
+  margin-top: 8px;
+}
+
+label.check {
+  font-weight: normal;
+}
+
+input,
+select,
+button {
+  font: inherit;
+}
+
+input:not([type='checkbox']),
+select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+  cursor: pointer;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--accent);
+}
+
+button.link {
+  border: none;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  padding: 0;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+details {
+  margin-top: 16px;
+}
+
+summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+/* A table is a list of cards on a phone. */
+@media (max-width: 640px) {
+  table.phone-cards thead {
+    display: none;
+  }
+  table.phone-cards tr {
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    margin-bottom: 8px;
+    padding: 4px 8px;
+  }
+  table.phone-cards td {
+    display: block;
+    border: none;
+    padding: 2px 0;
+  }
+  table.phone-cards td[data-label]:not([data-label=''])::before {
+    content: attr(data-label) ': ';
+    color: var(--muted);
+  }
+}

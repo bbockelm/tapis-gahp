@@ -1,0 +1,761 @@
+// Stampede3 Annex: launch HTCondor pilots on TACC's Stampede3 through
+// tapis_gahp, from the access point's HTTP API.
+//
+// Plain JavaScript, no build step. The page is served at /site/<id>/ with
+// an injected <base href>, so files of this app (pilot.sh) are fetched by
+// relative URL; the API is at /api/v1 on the same origin, authenticated by
+// the session cookie. CSP forbids eval and external scripts.
+(function () {
+  'use strict';
+
+  var API = '/api/v1';
+  var STORE_KEY = 'tapis-annex.form.v1';
+  var MARKER = 'TapisAnnex';
+  // Authorization levels the pilot's token needs at this access point:
+  // READ to find the schedd in the collector, WRITE for DIRECT_ATTACH,
+  // ADVERTISE_STARTD for the startd's ads and CCB registration.
+  var TOKEN_SCOPES = ['READ', 'WRITE', 'ADVERTISE_STARTD'];
+  // A pilot may wait in Slurm's queue before it first uses its token.
+  var QUEUE_WAIT_ALLOWANCE = 3 * 24 * 3600;
+  // HTTP_API_JOB_IDTOKEN_MAX_LIFETIME's default; a server with a lower
+  // limit says so and the request is repeated with it.
+  var MAX_TOKEN_LIFETIME = 7 * 24 * 3600;
+  var TOKEN_FILE = 'idtoken';
+  var LOG_FILE = 'pilot-logs.tar.gz';
+  var MAX_NODES = 32;
+
+  // Stampede3's queues (TACC user guide): cores per node and the longest
+  // run, in hours.
+  var QUEUES = [
+    { name: 'skx', cores: 48, hours: 48, label: 'skx: Skylake, 48 cores' },
+    { name: 'skx-dev', cores: 48, hours: 2, label: 'skx-dev: Skylake, 48 cores, at most 2 hours, starts quickly' },
+    { name: 'icx', cores: 80, hours: 48, label: 'icx: Ice Lake, 80 cores' },
+    { name: 'spr', cores: 112, hours: 48, label: 'spr: Sapphire Rapids, 112 cores' },
+    { name: 'pvc', cores: 96, hours: 48, label: 'pvc: 96 cores and 4 Intel GPUs' },
+  ];
+
+  var FIELDS = ['scratch', 'project', 'queue', 'nodes', 'hours', 'idle', 'tenant', 'from', 'cores', 'annex', 'ccb', 'tarball'];
+  var CHECKS = ['require-target', 'gridtype'];
+
+  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [] };
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  // ---- API ----
+
+  function ApiError(status, message, body) {
+    this.name = 'ApiError';
+    this.status = status;
+    this.message = message;
+    this.body = body || {};
+  }
+  ApiError.prototype = Object.create(Error.prototype);
+
+  function redirectToLogin() {
+    var back = window.location.pathname + window.location.search;
+    window.location.href = '/login?return_to=' + encodeURIComponent(back);
+  }
+
+  function request(path, init) {
+    init = init || {};
+    var headers = init.headers || {};
+    if (init.body && !(init.body instanceof FormData)) headers['Content-Type'] = 'application/json';
+    return fetch(API + path, {
+      method: init.method || 'GET',
+      body: init.body,
+      headers: headers,
+      credentials: 'include',
+    }).then(function (res) {
+      if (res.status === 401) {
+        redirectToLogin();
+        throw new ApiError(401, 'Your session has expired.');
+      }
+      return res.text().then(function (text) {
+        var body = {};
+        try {
+          body = text ? JSON.parse(text) : {};
+        } catch (e) {
+          body = {};
+        }
+        if (!res.ok) {
+          var msg = body.message || body.error || res.statusText || 'HTTP ' + res.status;
+          throw new ApiError(res.status, msg, body);
+        }
+        return body;
+      });
+    });
+  }
+
+  // A connector id is "namespace:name"; the colon stays as it is, as the
+  // server writes connect_url.
+  function connectorPath(id) {
+    return '/connect/' + encodeURIComponent(id).replace(/%3A/gi, ':');
+  }
+
+  function query(params) {
+    var parts = [];
+    Object.keys(params).forEach(function (k) {
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+    });
+    return parts.join('&');
+  }
+
+  // ---- messages ----
+
+  function showBanner(text, kind) {
+    var b = $('banner');
+    b.textContent = text;
+    b.className = 'banner ' + (kind || 'error');
+    b.hidden = !text;
+  }
+
+  // What a failed call means, in words the user can act on. The server's
+  // own message is kept: it is written to be read.
+  function explain(err, what) {
+    if (!(err instanceof ApiError)) return what + ': ' + (err && err.message ? err.message : String(err));
+    var b = err.body || {};
+    switch (err.status) {
+      case 409:
+        if (b.needs_consent) return 'TACC wants you to approve this access point again: click Connect TACC.';
+        if (b.connected === false) return 'Your TACC account is not connected yet: click Connect TACC.';
+        return what + ': ' + err.message;
+      case 403:
+        if (/HTTP_API_JOB_IDTOKEN_SCOPES|IDTOKEN/i.test(err.message)) {
+          return what + ': ' + err.message + ' The administrator of this access point has to allow pilot tokens (see the annex documentation).';
+        }
+        return what + ': ' + err.message;
+      case 501:
+        return what + ': this access point does not offer it (' + err.message + ').';
+      case 502:
+        return what + ': TACC or the credential service failed; try again. (' + err.message + ')';
+      case 503:
+        return what + ": the access point's credential service (credd) is not running; tell its administrator. (" + err.message + ')';
+      default:
+        return what + ': ' + err.message;
+    }
+  }
+
+  // ---- form memory (per browser; never required) ----
+
+  function loadForm() {
+    var saved = {};
+    try {
+      saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || '{}') || {};
+    } catch (e) {
+      saved = {};
+    }
+    FIELDS.forEach(function (f) {
+      if (typeof saved[f] === 'string' && saved[f] !== '') $(f).value = saved[f];
+    });
+    CHECKS.forEach(function (f) {
+      if (typeof saved[f] === 'boolean') $(f).checked = saved[f];
+    });
+    return saved;
+  }
+
+  function saveForm() {
+    var v = {};
+    FIELDS.forEach(function (f) {
+      v[f] = $(f).value;
+    });
+    CHECKS.forEach(function (f) {
+      v[f] = $(f).checked;
+    });
+    if ($('schedd').value) v.schedd = $('schedd').value;
+    if (state.connector) v.connector = state.connector.id;
+    try {
+      window.localStorage.setItem(STORE_KEY, JSON.stringify(v));
+    } catch (e) {
+      /* private window or storage disabled: nothing to remember */
+    }
+  }
+
+  // ---- TACC connection ----
+
+  function isTapisConnector(c) {
+    return c.transfer === 'direct' && !!c.credd_service;
+  }
+
+  function loadConnectors(preferred) {
+    return request('/connect')
+      .then(function (list) {
+        var all = Array.isArray(list) ? list : [];
+        state.connectors = all.filter(isTapisConnector);
+        var pick = $('connector');
+        pick.textContent = '';
+        state.connectors.forEach(function (c) {
+          var o = document.createElement('option');
+          o.value = c.id;
+          o.textContent = c.id;
+          pick.appendChild(o);
+        });
+        $('connector-pick').hidden = state.connectors.length < 2;
+        var want = preferred || (state.connector && state.connector.id);
+        var chosen = state.connectors.filter(function (c) {
+          return c.id === want;
+        })[0];
+        if (!chosen) {
+          chosen = state.connectors.filter(function (c) {
+            return /tacc|tapis/i.test(c.id);
+          })[0] || state.connectors[0] || null;
+        }
+        state.connector = chosen;
+        if (chosen) pick.value = chosen.id;
+        return showConnection();
+      })
+      .catch(function (err) {
+        setPill('Unknown', 'warn');
+        showBanner(explain(err, 'Could not list your connected accounts'));
+      });
+  }
+
+  function setPill(text, kind) {
+    var p = $('tacc-status');
+    p.textContent = text;
+    p.className = 'pill ' + (kind || '');
+  }
+
+  function showConnection() {
+    var c = state.connector;
+    $('btn-connect').hidden = false;
+    $('btn-store').disabled = !c || !c.connected;
+    if (!c) {
+      setPill('No TACC connector on this access point', 'bad');
+      $('btn-connect').hidden = true;
+      showBanner('This access point has no TACC connector. Its administrator configures one (a site connector with TOKEN_FORMAT = tapis and TRANSFER = direct); see the annex documentation.', 'warn');
+      return Promise.resolve();
+    }
+    if (!c.connected) {
+      setPill('Not connected', 'bad');
+      return Promise.resolve();
+    }
+    $('btn-connect').textContent = 'Reconnect TACC';
+    return request(connectorPath(c.id) + '/credd')
+      .then(function (s) {
+        var who = c.provider_subject ? ' as ' + c.provider_subject : '';
+        if (s.stored) {
+          var until = s.expires_at ? ' (token good until ' + new Date(s.expires_at).toLocaleString() + ')' : '';
+          setPill('Connected' + who + until, 'ok');
+        } else {
+          setPill('Connected' + who + '; no token stored yet', 'ok');
+        }
+      })
+      .catch(function (err) {
+        if (err instanceof ApiError && err.status === 409 && err.body && err.body.connected === false) {
+          setPill(err.body.needs_consent ? 'Needs your approval again' : 'Not connected', 'bad');
+          return;
+        }
+        setPill('Connected', 'ok');
+        showBanner(explain(err, 'Could not read your stored TACC token'), 'warn');
+      });
+  }
+
+  function connect() {
+    var c = state.connector;
+    if (!c || !c.connect_url) return;
+    // A new window: the OAuth flow ends on the access point's own
+    // connectors page, not back here. Coming back to this tab re-checks.
+    window.open(c.connect_url, '_blank', 'noopener');
+    setPill('Waiting for TACC…', 'warn');
+  }
+
+  function storeToken() {
+    var c = state.connector;
+    if (!c) return Promise.reject(new Error('no TACC connector'));
+    return request(connectorPath(c.id) + '/credd', { method: 'POST' }).then(function (r) {
+      showConnection();
+      return r;
+    });
+  }
+
+  // ---- access point ----
+
+  function loadSchedds(preferred) {
+    var params = { projection: 'Name,Machine,CollectorHost', limit: '200' };
+    return request('/collector/ads/schedd?' + query(params))
+      .then(function (r) {
+        var ads = (r.ads || []).filter(function (a) {
+          return a.Name && a.CollectorHost;
+        });
+        state.schedds = ads;
+        var sel = $('schedd');
+        sel.textContent = '';
+        ads.forEach(function (a) {
+          var o = document.createElement('option');
+          o.value = a.Name;
+          o.textContent = a.Name;
+          sel.appendChild(o);
+        });
+        var host = window.location.hostname.toLowerCase();
+        var guess = ads.filter(function (a) {
+          return a.Name === preferred;
+        })[0];
+        guess = guess || ads.filter(function (a) {
+          return String(a.Machine || '').toLowerCase() === host || String(a.Name).toLowerCase().split('@').pop() === host;
+        })[0];
+        guess = guess || (ads.length === 1 ? ads[0] : null);
+        if (guess) sel.value = guess.Name;
+        if (!ads.length) showBanner('No access point (schedd) is advertised to the collector; launching needs one.', 'warn');
+      })
+      .catch(function (err) {
+        showBanner(explain(err, 'Could not list the access points'), 'warn');
+      });
+  }
+
+  // The collector the schedd reports to, as the pilot's --pool: a list
+  // of collectors loses its spaces.
+  function poolOf(schedd) {
+    return String(schedd.CollectorHost || '').replace(/\s+/g, '');
+  }
+
+  function chosenSchedd() {
+    var name = $('schedd').value;
+    return state.schedds.filter(function (a) {
+      return a.Name === name;
+    })[0];
+  }
+
+  // ---- queues ----
+
+  function fillQueues(saved) {
+    var sel = $('queue');
+    QUEUES.forEach(function (q) {
+      var o = document.createElement('option');
+      o.value = q.name;
+      o.textContent = q.label;
+      sel.appendChild(o);
+    });
+    if (saved && saved.queue) sel.value = saved.queue;
+    if (!sel.value) sel.value = 'skx';
+    queueChanged();
+  }
+
+  function currentQueue() {
+    var name = $('queue').value;
+    return QUEUES.filter(function (q) {
+      return q.name === name;
+    })[0];
+  }
+
+  function queueChanged() {
+    var q = currentQueue();
+    $('hours').max = String(q.hours);
+    $('queue-hint').textContent = 'At most ' + q.hours + ' hours. Your allocation is charged for whole nodes.';
+  }
+
+  // ---- launching ----
+
+  // Values go into a submit file. All of them are checked against these
+  // shapes first, so none can carry a quote, a newline or a $ macro.
+  var SHAPES = {
+    scratch: /^\/[A-Za-z0-9._\/-]+$/,
+    project: /^[A-Za-z0-9._-]*$/,
+    tenant: /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/?$/,
+    from: /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+    annex: /^[A-Za-z0-9._-]+$/,
+    ccb: /^[A-Za-z0-9.:,_-]*$/,
+    tarball: /^(https?:\/\/[A-Za-z0-9._~:\/?#@!&()*+,;=%-]+)?$/,
+    schedd: /^[A-Za-z0-9._@:-]+$/,
+    pool: /^[][A-Za-z0-9._:<>?&=,-]+$/,
+    owner: /^[A-Za-z0-9._-]+$/,
+    service: /^[A-Za-z0-9._-]+$/,
+  };
+
+  function int(id, min, max, what) {
+    var n = Number($(id).value);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(what + ' must be a whole number from ' + min + ' to ' + max + '.');
+    return n;
+  }
+
+  function need(shape, value, what) {
+    if (!SHAPES[shape].test(value)) throw new Error(what + ' "' + value + '" is not valid.');
+    return value;
+  }
+
+  function readForm() {
+    var q = currentQueue();
+    var f = {
+      scratch: $('scratch').value.trim().replace(/\/+$/, ''),
+      project: $('project').value.trim(),
+      queue: q.name,
+      nodes: int('nodes', 1, MAX_NODES, 'Nodes'),
+      hours: int('hours', 1, q.hours, 'Hours on ' + q.name),
+      idle: int('idle', 1, 1440, 'Idle shutdown'),
+      tenant: ($('tenant').value.trim() || 'https://tacc.tapis.io').replace(/\/+$/, ''),
+      from: $('from').value.trim() || 'stampede3-tapis',
+      cores: $('cores').value.trim() ? int('cores', 1, 4096, 'Cores per node') : q.cores,
+      annex: $('annex').value.trim() || 'tacc-' + state.owner,
+      ccb: $('ccb').value.trim(),
+      tarball: $('tarball').value.trim(),
+      requireTarget: $('require-target').checked,
+      gridtype: $('gridtype').checked,
+    };
+    if (!f.scratch) throw new Error('Give your $SCRATCH directory on Stampede3 (run echo $SCRATCH there).');
+    need('scratch', f.scratch, 'The $SCRATCH directory');
+    need('project', f.project, 'The allocation');
+    need('tenant', f.tenant, 'The Tapis tenant');
+    need('from', f.from, 'The system to copy');
+    need('annex', f.annex, 'The annex name');
+    need('ccb', f.ccb, 'The CCB address');
+    need('tarball', f.tarball, 'The tarball URL');
+    return f;
+  }
+
+  // One argument for a submit file's arguments = "..." (the new syntax):
+  // single quotes group it. Every value was shape-checked, so none holds
+  // a quote.
+  function arg(v) {
+    return "'" + String(v) + "'";
+  }
+
+  function adString(v) {
+    return '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  }
+
+  function buildSubmit(f, schedd, service, requestID, owner) {
+    var args = [
+      '--schedd', arg(schedd.Name),
+      '--pool', arg(poolOf(schedd)),
+      '--owner', arg(owner),
+      '--token', TOKEN_FILE,
+      '--annex-name', arg(f.annex),
+      '--request-id', arg(requestID),
+      '--idle', String(f.idle * 60),
+      '--lifetime', String(f.hours * 3600),
+    ];
+    if (f.ccb) args.push('--ccb', arg(f.ccb));
+    if (f.tarball) args.push('--tarball-url', arg(f.tarball));
+    if (f.requireTarget) args.push('--require-target');
+    var lines = [
+      '# A Stampede3 annex pilot, from the Stampede3 Annex site app.',
+      'universe = grid',
+      f.gridtype ? 'grid_resource = tapis ' + f.tenant : 'grid_resource = batch tapis',
+      'executable = pilot.sh',
+      'arguments = "' + args.join(' ') + '"',
+      'transfer_input_files = ' + TOKEN_FILE,
+      'transfer_output_files = ' + LOG_FILE,
+      'output = pilot.out',
+      'error = pilot.err',
+      'log = pilot.log',
+      'batch_name = ' + f.annex,
+      'batch_queue = ' + f.queue,
+      'batch_runtime = ' + f.hours * 3600,
+    ];
+    if (f.project) lines.push('batch_project = ' + f.project);
+    lines.push(
+      '+remote_RequestCpus = ' + f.cores,
+      '+remote_TapisBaseUrl = ' + adString(f.tenant),
+      '+remote_TapisCreddService = ' + adString(service),
+      '+remote_TapisSetupFrom = ' + adString(f.from),
+      '+remote_TapisSetupRoot = ' + adString(f.scratch),
+      '+' + MARKER + ' = true',
+      '+TapisAnnexName = ' + adString(f.annex),
+      'queue ' + f.nodes,
+      ''
+    );
+    return lines.join('\n');
+  }
+
+  function fetchPilot() {
+    // Relative: the injected <base href> points it at this app's files.
+    return fetch('pilot.sh', { credentials: 'include' }).then(function (res) {
+      if (!res.ok) throw new Error('could not read pilot.sh from this app (HTTP ' + res.status + ')');
+      return res.blob();
+    });
+  }
+
+  function uploadPilot(jobID, pilot, lifetime, retried) {
+    var form = new FormData();
+    form.append('executable', pilot, 'pilot.sh');
+    form.append('htcondor_idtoken', JSON.stringify({ name: TOKEN_FILE, scopes: TOKEN_SCOPES, lifetime: lifetime }));
+    return request('/jobs/' + encodeURIComponent(jobID) + '/input/multipart', { method: 'POST', body: form }).catch(function (err) {
+      // A lower HTTP_API_JOB_IDTOKEN_MAX_LIFETIME is named in the refusal.
+      var m = err instanceof ApiError && err.status === 400 && /limit of ([0-9]+) seconds/.exec(err.message);
+      if (m && !retried) {
+        var limit = Number(m[1]);
+        if (limit >= lifetime - QUEUE_WAIT_ALLOWANCE + 3600) return uploadPilot(jobID, pilot, limit, true);
+      }
+      throw err;
+    });
+  }
+
+  function removeJobs(ids) {
+    return Promise.all(
+      ids.map(function (id) {
+        return request('/jobs/' + encodeURIComponent(id), { method: 'DELETE' }).catch(function () {
+          return null;
+        });
+      })
+    );
+  }
+
+  function launch(ev) {
+    ev.preventDefault();
+    showBanner('');
+    var status = $('launch-status');
+    var f;
+    try {
+      f = readForm();
+    } catch (e) {
+      showBanner(e.message);
+      return;
+    }
+    if (!SHAPES.owner.test(state.owner)) {
+      showBanner('Your user name cannot be passed to the pilot.');
+      return;
+    }
+    var schedd = chosenSchedd();
+    if (!schedd) {
+      showBanner('Choose the access point (schedd) under Advanced.');
+      return;
+    }
+    if (!SHAPES.schedd.test(schedd.Name) || !SHAPES.pool.test(poolOf(schedd))) {
+      showBanner('The access point ' + schedd.Name + ' advertises a name or collector this app cannot pass to the pilot.');
+      return;
+    }
+    var c = state.connector;
+    if (!c) {
+      showBanner('This access point has no TACC connector; see the annex documentation.');
+      return;
+    }
+    if (!SHAPES.service.test(c.credd_service)) {
+      showBanner('The TACC connector has an unexpected credential name: ' + c.credd_service);
+      return;
+    }
+    saveForm();
+    var btn = $('btn-launch');
+    btn.disabled = true;
+    var lifetime = Math.min(f.hours * 3600 + QUEUE_WAIT_ALLOWANCE, MAX_TOKEN_LIFETIME);
+    var requestID = 'tacc-' + Date.now().toString(36);
+    var pilot;
+    var jobIDs = [];
+    status.textContent = 'Storing your TACC token…';
+    storeToken()
+      .catch(function (err) {
+        throw new Error(explain(err, 'Could not store your TACC token'));
+      })
+      .then(function () {
+        status.textContent = 'Reading the pilot…';
+        return fetchPilot();
+      })
+      .then(function (blob) {
+        pilot = blob;
+        status.textContent = 'Submitting ' + f.nodes + ' pilot' + (f.nodes > 1 ? 's' : '') + '…';
+        return request('/jobs', { method: 'POST', body: JSON.stringify({ submit_file: buildSubmit(f, schedd, c.credd_service, requestID, state.owner) }) }).catch(function (err) {
+          throw new Error(explain(err, 'The access point refused the pilot job'));
+        });
+      })
+      .then(function (r) {
+        jobIDs = r.job_ids || [];
+        var chain = Promise.resolve();
+        jobIDs.forEach(function (id, i) {
+          chain = chain.then(function () {
+            status.textContent = 'Sending the pilot and its token to job ' + id + ' (' + (i + 1) + ' of ' + jobIDs.length + ')…';
+            return uploadPilot(id, pilot, lifetime, false);
+          });
+        });
+        return chain.catch(function (err) {
+          // Jobs that never get their input stay held; take them all away.
+          return removeJobs(jobIDs).then(function () {
+            throw new Error(explain(err, 'Could not give the pilot its token') + ' The pilot jobs were removed.');
+          });
+        });
+      })
+      .then(function () {
+        status.textContent = '';
+        showBanner(
+          'Launched ' + jobIDs.length + ' pilot' + (jobIDs.length > 1 ? 's' : '') + ' (' + jobIDs.join(', ') +
+            '). The first launch also sets up your TACC account, which takes a minute. Nodes join once Stampede3 starts them.',
+          'ok'
+        );
+        refreshPilots();
+      })
+      .catch(function (err) {
+        status.textContent = '';
+        showBanner(err.message || String(err));
+      })
+      .then(function () {
+        btn.disabled = false;
+      });
+  }
+
+  // ---- the list ----
+
+  var ATTRS = ['ClusterId', 'ProcId', 'JobStatus', 'HoldReason', 'HoldReasonCode', 'QDate', 'GridJobId', 'ExitCode', 'TapisAnnexName', 'BatchQueue', 'EnteredCurrentStatus'];
+
+  function pilotStatus(j) {
+    switch (j.JobStatus) {
+      case 1:
+        return j.GridJobId ? 'In Stampede3’s queue' : 'Setting up TACC and submitting';
+      case 2:
+        return 'Running on Stampede3';
+      case 3:
+        return 'Being removed';
+      case 4:
+        return j.ExitCode === 0 ? 'Finished' : 'Pilot failed (exit ' + j.ExitCode + '); see pilot.err';
+      case 5:
+        if (j.HoldReasonCode === 16) return 'Uploading the pilot';
+        var r = j.HoldReason || 'no reason given';
+        if (/log in once over SSH/.test(r)) return 'Stopped: log in to Stampede3 over SSH once, then remove this and launch again. (' + r + ')';
+        return 'Stopped: ' + r;
+      case 6:
+        return 'Copying logs back';
+      default:
+        return 'Unknown';
+    }
+  }
+
+  function cell(tr, label, text) {
+    var td = document.createElement('td');
+    td.setAttribute('data-label', label);
+    td.textContent = text;
+    tr.appendChild(td);
+    return td;
+  }
+
+  function refreshPilots() {
+    var params = { constraint: MARKER + ' =?= true', projection: ATTRS.join(','), limit: '200' };
+    return request('/jobs?' + query(params))
+      .then(function (r) {
+        var jobs = (r.jobs || []).slice().sort(function (a, b) {
+          return (b.QDate || 0) - (a.QDate || 0) || b.ClusterId - a.ClusterId || a.ProcId - b.ProcId;
+        });
+        var body = $('pilots');
+        body.textContent = '';
+        $('no-pilots').hidden = jobs.length > 0;
+        var names = {};
+        jobs.forEach(function (j) {
+          var id = j.ClusterId + '.' + j.ProcId;
+          if (j.TapisAnnexName) names[j.TapisAnnexName] = true;
+          var tr = document.createElement('tr');
+          cell(tr, 'Job', id);
+          cell(tr, 'Annex', j.TapisAnnexName || '');
+          cell(tr, 'Queue', j.BatchQueue || '');
+          cell(tr, 'Submitted', j.QDate ? new Date(j.QDate * 1000).toLocaleString() : '');
+          cell(tr, 'Status', pilotStatus(j));
+          var td = cell(tr, '', '');
+          if (j.JobStatus !== 3 && j.JobStatus !== 4) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'secondary';
+            b.textContent = 'Remove';
+            b.addEventListener('click', function () {
+              b.disabled = true;
+              request('/jobs/' + encodeURIComponent(id), { method: 'DELETE' })
+                .then(refreshPilots)
+                .catch(function (err) {
+                  b.disabled = false;
+                  showBanner(explain(err, 'Could not remove ' + id));
+                });
+            });
+            td.appendChild(b);
+          }
+          body.appendChild(tr);
+        });
+        return refreshSlots(Object.keys(names));
+      })
+      .catch(function (err) {
+        showBanner(explain(err, 'Could not list your pilots'), 'warn');
+      });
+  }
+
+  // How many slots the annexes have in the pool right now.
+  function refreshSlots(names) {
+    var p = $('slots');
+    if (!names.length) {
+      p.textContent = '';
+      return Promise.resolve();
+    }
+    var constraint = names
+      .filter(function (n) {
+        return SHAPES.annex.test(n);
+      })
+      .map(function (n) {
+        return 'AnnexName == ' + adString(n);
+      })
+      .join(' || ');
+    if (!constraint) return Promise.resolve();
+    var params = { constraint: constraint, projection: 'Name,State,Cpus,Memory,AnnexName,PartitionableSlot', limit: '1000' };
+    return request('/collector/ads/startd?' + query(params))
+      .then(function (r) {
+        var ads = r.ads || [];
+        var cores = 0;
+        var machines = {};
+        ads.forEach(function (a) {
+          machines[String(a.Name).split('@').pop()] = true;
+          cores += Number(a.Cpus) || 0;
+        });
+        var n = Object.keys(machines).length;
+        p.textContent = n
+          ? n + ' node' + (n > 1 ? 's' : '') + ' in the pool now, ' + cores + ' cores free or busy with your jobs.'
+          : 'No nodes in the pool yet.';
+      })
+      .catch(function () {
+        p.textContent = '';
+      });
+  }
+
+  // ---- start ----
+
+  function init() {
+    var saved = loadForm();
+    fillQueues(saved);
+    $('queue').addEventListener('change', queueChanged);
+    $('form').addEventListener('submit', launch);
+    $('btn-connect').addEventListener('click', connect);
+    $('btn-store').addEventListener('click', function () {
+      showBanner('');
+      storeToken()
+        .then(function () {
+          showBanner('Your TACC token is stored for your pilots.', 'ok');
+        })
+        .catch(function (err) {
+          showBanner(explain(err, 'Could not store your TACC token'));
+        });
+    });
+    $('btn-refresh-connect').addEventListener('click', function () {
+      loadConnectors();
+    });
+    $('connector').addEventListener('change', function () {
+      loadConnectors($('connector').value);
+    });
+    // Back from TACC's page in the other window.
+    window.addEventListener('focus', function () {
+      loadConnectors();
+    });
+
+    request('/auth/me')
+      .then(function (me) {
+        if (!me.authenticated) {
+          redirectToLogin();
+          return;
+        }
+        state.me = me;
+        // The job owner's name, as the schedd records it.
+        state.owner = String(me.username || '').split('@')[0];
+        $('who').textContent = 'Signed in as ' + me.username + '.';
+        if (!$('annex').value) $('annex').placeholder = 'tacc-' + state.owner;
+        if (!SHAPES.owner.test(state.owner)) {
+          showBanner('Your user name "' + me.username + '" cannot be passed to the pilot.');
+        }
+        return Promise.all([loadConnectors(saved.connector), loadSchedds(saved.schedd), refreshPilots()]);
+      })
+      .catch(function (err) {
+        showBanner(explain(err, 'Could not reach the access point'));
+      });
+    window.setInterval(function () {
+      if (!document.hidden) refreshPilots();
+    }, 15000);
+  }
+
+  if (typeof module === 'object' && module.exports) {
+    // Loaded by the bundle's tests under node, not by a browser.
+    module.exports = { buildSubmit: buildSubmit, poolOf: poolOf, SHAPES: SHAPES, QUEUES: QUEUES, TOKEN_SCOPES: TOKEN_SCOPES };
+  } else if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
