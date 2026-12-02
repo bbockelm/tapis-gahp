@@ -162,3 +162,22 @@ func TestAllOutputs(t *testing.T) {
 		t.Error("empty TransferOutput should mean none")
 	}
 }
+
+// request_cpus reaches the GAHP only as +remote_RequestCpus or through
+// CERequirements; either sets the cores per node.
+func TestRequestCpus(t *testing.T) {
+	for _, tc := range []struct {
+		ad   string
+		want int64
+	}{
+		{`[Cmd = "/bin/true"; Iwd = "/x"; StageCmd = false]`, 0},
+		{`[Cmd = "/bin/true"; Iwd = "/x"; StageCmd = false; RequestCpus = 48]`, 48},
+		{`[Cmd = "/bin/true"; Iwd = "/x"; StageCmd = false; RequestCpus = 1.5]`, 2},
+		{`[Cmd = "/bin/true"; Iwd = "/x"; StageCmd = false; CERequirements = RequestCpus == 16 && Queue == "skx"]`, 16},
+		{`[Cmd = "/bin/true"; Iwd = "/x"; StageCmd = false; RequestCpus = 8; SMPGranularity = 4]`, 4},
+	} {
+		if s := mustParse(t, tc.ad); s.CoresPerNode != tc.want {
+			t.Errorf("%s: cores per node %d, want %d", tc.ad, s.CoresPerNode, tc.want)
+		}
+	}
+}

@@ -139,6 +139,7 @@ log = hello.log
 batch_queue = skx-dev
 batch_project = <charge code, e.g. from /usr/local/etc/taccinfo>
 batch_runtime = 600
++remote_RequestCpus = 48
 queue
 ```
 
@@ -154,5 +155,8 @@ system's logical queues, which is not necessarily the Slurm partition name.
 - The wrapper ran under the ZIP runtime and the job reported exit 0. A
   non-zero exit has not been tried on TACC yet.
 - The job got **one CPU** (`nproc` = 1): Tapis asks Slurm for one core per
-  node unless told otherwise, and HTCondor does not pass `request_cpus` to
-  the GAHP. Stampede3 charges whole nodes regardless.
+  node unless told otherwise, and the gridmanager does not pass
+  `request_cpus` to the GAHP. Stampede3 charges whole nodes regardless, so
+  set `+remote_RequestCpus` (48 on `skx`/`skx-dev`, 80 on `icx`, 112 on
+  `spr`); the GAHP sends it as Tapis's cores per node. HTCondor-CE routes
+  can pass `RequestCpus` in `CERequirements` instead.

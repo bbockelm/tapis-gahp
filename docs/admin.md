@@ -91,6 +91,7 @@ log = job.log
 batch_project = <allocation>     # sbatch --account
 batch_queue = normal             # a logical queue of the Tapis system
 batch_runtime = 3600             # seconds; becomes maxMinutes
++remote_RequestCpus = 48         # cores per node; request_cpus is not passed to the GAHP
 queue
 ```
 

@@ -5,6 +5,7 @@ package jobspec
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"path"
 	"strings"
@@ -92,22 +93,28 @@ type Spec struct {
 	Ad *classad.ClassAd
 }
 
+// Attributes are read from the submit ad, else from its CERequirements
+// (blah.JobAttr), as the blahp's batch scripts read them.
+
 func str(ad *classad.ClassAd, name string) string {
-	s, _ := ad.EvaluateAttrString(name)
+	s, _ := blah.JobString(ad, name)
 	return s
 }
 
 func integer(ad *classad.ClassAd, name string) int64 {
-	n, _ := ad.EvaluateAttrInt(name)
-	return n
+	n, _ := blah.JobNumber(ad, name)
+	return int64(math.Ceil(n))
 }
 
 func boolean(ad *classad.ClassAd, name string, def bool) bool {
-	b, ok := ad.EvaluateAttrBool(name)
+	v, ok := blah.JobAttr(ad, name)
 	if !ok {
 		return def
 	}
-	return b
+	if b, err := v.BoolValue(); err == nil {
+		return b
+	}
+	return def
 }
 
 func isURL(s string) bool {
@@ -224,6 +231,12 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	s.CoresPerNode = integer(ad, "SMPGranularity")
 	if s.CoresPerNode == 0 {
 		s.CoresPerNode = integer(ad, "HostSMPSize")
+	}
+	if s.CoresPerNode == 0 {
+		// The gridmanager does not copy request_cpus into the submit ad;
+		// it arrives as +remote_RequestCpus or through CERequirements.
+		// Without it Tapis asks for one core per node.
+		s.CoresPerNode = integer(ad, "RequestCpus")
 	}
 	s.GPUs = integer(ad, "GPUNumber")
 	if rt := integer(ad, "BatchRuntime"); rt > 0 { // seconds
