@@ -66,7 +66,7 @@ flags:`)
 
 	// What to check: the flags, else what setup made for this tenant, else
 	// the HTCondor configuration's defaults.
-	if rec, ok := loadSetupRecord(); ok && strings.TrimRight(rec.BaseURL, "/") == strings.TrimRight(base, "/") {
+	if rec, ok := setup.LoadRecord(setup.RecordPath()); ok && rec.For(base) {
 		if *system == "" {
 			*system = rec.System
 			if *app == "" {

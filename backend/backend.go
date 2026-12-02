@@ -30,6 +30,7 @@ import (
 	"github.com/bbockelm/golang-gahp/blah"
 	"github.com/bbockelm/golang-gahp/ratelimit"
 	"github.com/bbockelm/tapis-gahp/internal/jobspec"
+	"github.com/bbockelm/tapis-gahp/internal/setup"
 	"github.com/bbockelm/tapis-gahp/tapis"
 	"github.com/bbockelm/tapis-gahp/tapiscred"
 )
@@ -73,6 +74,13 @@ type Config struct {
 	// CreddSource returns the token source for a credential kept in the
 	// credd, for jobs that name one; nil when the GAHP cannot reach a credd.
 	CreddSource func(service, handle, baseURL string) tapis.TokenSource
+	// DefaultCredentialFile is the job owner's own credential file
+	// (~/.tapis/credential.json), used by jobs that name no credential when
+	// the GAHP has none configured. It may not exist yet.
+	DefaultCredentialFile string
+	// SetupRecord is the job owner's ~/.tapis/setup.json: the system and app
+	// htcondor-tapis setup made, the defaults for jobs that name none.
+	SetupRecord string
 	// RateLimit bounds the requests sent to each tenant; nil is unlimited.
 	// Each tenant has its own limiter, so one tenant's overload (429 with
 	// Retry-After) does not hold back the others.
@@ -301,7 +309,15 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	}
 	jc := jobContext{BaseURL: spec.BaseURL, TokenFile: spec.TokenFile, CreddService: spec.CreddService, CreddHandle: spec.CreddHandle}
 	if jc.TokenFile == "" && jc.CreddService == "" && jc.CreddHandle == "" && b.cfg.NoDefaultCredential {
-		return "", errors.New("no Tapis credential: set +remote_TapisTokenFile or +remote_TapisCreddHandle in the job, or configure TAPIS_GAHP_USE_CREDD, TAPIS_GAHP_CREDENTIAL_FILE or TAPIS_GAHP_TOKEN_FILE")
+		// The job owner's own login, if there is one.
+		if p := b.cfg.DefaultCredentialFile; p != "" {
+			if _, err := os.Stat(p); err == nil {
+				jc.TokenFile = p
+			}
+		}
+		if jc.TokenFile == "" {
+			return "", fmt.Errorf("no Tapis credential: run `htcondor-tapis login` (it writes %s), or name one with +remote_TapisTokenFile or +remote_TapisCreddService", b.cfg.DefaultCredentialFile)
+		}
 	}
 	if jc.BaseURL == b.def.BaseURL {
 		jc.BaseURL = "" // the GAHP's own tenant: keep the id short
@@ -311,10 +327,13 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	}
 	// Fail on a missing or expired credential before touching Tapis, so
 	// the hold reason is the credential problem alone.
+	tapisUser := ""
 	if b.c.Tokens != nil {
-		if _, err := b.c.Tokens.Token(ctx); err != nil {
+		tok, err := b.c.Tokens.Token(ctx)
+		if err != nil {
 			return "", err
 		}
+		tapisUser = tapiscred.JWTUsername(tok)
 	}
 	key, keyHash, haveKey := blah.SubmitKey(ad)
 	if haveKey {
@@ -327,19 +346,35 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 			return id, nil
 		}
 	}
+	// The system and app: the job's, else the administrator's default
+	// (which may be a {tapis_user} template), else what htcondor-tapis setup
+	// made for the job owner on this tenant.
+	rec, haveRec := setup.LoadRecord(b.cfg.SetupRecord)
+	haveRec = haveRec && rec.For(b.c.BaseURL)
 	system := b.cfg.ExecSystemID
 	if spec.ExecSystemID != "" {
 		system = spec.ExecSystemID
 	}
+	if system == "" && haveRec {
+		system = rec.System
+	}
+	system = setup.Expand(system, tapisUser)
 	if system == "" {
-		return "", errors.New("no Tapis execution system: set TAPIS_GAHP_EXEC_SYSTEM or +remote_TapisExecSystemId")
+		return "", errors.New("no Tapis execution system: run `htcondor-tapis setup`, or name one with +remote_TapisExecSystemId")
 	}
 	appID, appVersion := b.cfg.AppID, b.cfg.AppVersion
 	if spec.AppID != "" {
 		appID, appVersion = spec.AppID, spec.AppVersion
 	}
+	if appID == "" && haveRec && rec.System == system {
+		appID, appVersion = rec.App, rec.AppVersion
+	}
+	if appID == "" && tapisUser != "" {
+		appID = "htcondor-runner-{tapis_user}"
+	}
+	appID = setup.Expand(appID, tapisUser)
 	if appID == "" {
-		return "", errors.New("no Tapis app: set TAPIS_GAHP_APP_ID or +remote_TapisAppId")
+		return "", errors.New("no Tapis app: run `htcondor-tapis setup`, or name one with +remote_TapisAppId")
 	}
 	if appVersion, err = b.resolveAppVersion(ctx, appID, appVersion); err != nil {
 		return "", err

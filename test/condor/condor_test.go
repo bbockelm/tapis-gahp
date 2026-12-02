@@ -86,6 +86,8 @@ TAPIS_GAHP_STATE_DIR = %s
 TAPIS_GAHP_LOG = $(LOG)/TapisGahpLog
 TAPIS_GAHP_DEBUG = true
 TAPIS_GAHP_STATUS_CACHE_TTL = 1
+# The GAHP runs as this user, whose real ~/.tapis must stay out of tests.
+TAPIS_GAHP_USER_DIR = %s/.tapis
 
 GRIDMANAGER_JOB_PROBE_INTERVAL = 1
 GRIDMANAGER_JOB_PROBE_RATE = 50
@@ -93,7 +95,7 @@ GRIDMANAGER_RESOURCE_PROBE_INTERVAL = 5
 GRIDMANAGER_DEBUG = D_FULLDEBUG
 CREDD_DEBUG = D_FULLDEBUG D_SECURITY
 %s
-`, p.oauthDir, filepath.Join(p.bin, "tapis_gahp"), p.tenant.URL, p.stateDir, extra))
+`, p.oauthDir, filepath.Join(p.bin, "tapis_gahp"), p.tenant.URL, p.stateDir, p.home, extra))
 	t.Cleanup(func() {
 		if t.Failed() {
 			p.dumpLogs()
@@ -440,10 +442,17 @@ func TestSubmitFileFromSetup(t *testing.T) {
 	writeFile(t, filepath.Join(p.home, "pw"), "secret\n", 0o600)
 	p.run(p.home, cli, "login", "--base-url", p.tenant.URL, "--username", "alice", "--password-file", filepath.Join(p.home, "pw"))
 	sub := p.run(p.home, cli, "setup", "--host", "localhost", "--root", "/scratch/alice", "--system", "mine", "--project", "TG-0001")
-	for _, want := range []string{`+remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"`, `+remote_TapisExecSystemId = "mine"`,
-		`+remote_TapisAppId        = "htcondor-runner-alice"`, "batch_project = TG-0001", "queue\n"} {
+	// The job names no credential, system or app: the GAHP finds the
+	// owner's login and what setup recorded.
+	for _, want := range []string{`#   +remote_TapisExecSystemId = "mine"`, `#   +remote_TapisAppId        = "htcondor-runner-alice"`,
+		"batch_project = TG-0001", "queue\n"} {
 		if !strings.Contains(sub, want) {
 			t.Fatalf("setup's submit file lacks %q:\n%s", want, sub)
+		}
+	}
+	for _, line := range strings.Split(sub, "\n") {
+		if strings.HasPrefix(line, "+remote_Tapis") {
+			t.Fatalf("setup's submit file names %q itself:\n%s", line, sub)
 		}
 	}
 	iwd := t.TempDir()
@@ -489,5 +498,35 @@ queue
 	}
 	if got, _ := os.ReadFile(filepath.Join(iwd, "job.out")); string(got) != "from-the-credd\n" {
 		t.Fatalf("job.out %q", got)
+	}
+}
+
+// htcondor-tapis test drives the built tapis_gahp itself (no HTCondor
+// daemons) through a job against minitapis, after login and setup.
+func TestCLITestCommand(t *testing.T) {
+	bin := build(t)
+	tn := testenv.New(t, minitapis.Config{StepDelay: 5 * time.Millisecond})
+	home := t.TempDir()
+	env := append(os.Environ(), "HOME="+home, "TAPIS_CREDENTIAL_FILE="+filepath.Join(home, ".tapis", "credential.json"), "CONDOR_CONFIG=/dev/null")
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(bin, "htcondor-tapis"), args...)
+		cmd.Env = env
+		cmd.Dir = home
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("htcondor-tapis %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+	writeFile(t, filepath.Join(home, "pw"), "secret\n", 0o600)
+	run("login", "--base-url", tn.URL, "--username", "alice", "--password-file", filepath.Join(home, "pw"))
+	run("setup", "--host", "localhost", "--root", "/scratch/alice", "--system", "mine")
+	out := run("test", "--gahp", filepath.Join(bin, "tapis_gahp"), "--timeout", "3m")
+	t.Logf("htcondor-tapis test:\n%s", out)
+	for _, want := range []string{"credential: alice on", "system mine, app htcondor-runner-alice", "ping: ok", "submitted: tapis/", "completed", "ran on ", "test passed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
 	}
 }

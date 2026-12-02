@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -102,6 +103,7 @@ var knobs = []struct{ name, help string }{
 	{"TAPIS_GAHP_STATE_DIR", "local record of delivered jobs (default ~/.tapis_gahp)"},
 	{"TAPIS_GAHP_CLEANUP", "delete remote job directories after outputs arrive (default true)"},
 	{"TAPIS_GAHP_MAX_TRANSFERS", "concurrent file transfers (default 8)"},
+	{"TAPIS_GAHP_USER_DIR", "where the job owner's htcondor-tapis login and setup files are (default ~/.tapis): the credential and system/app defaults for jobs that name none"},
 	{"TAPIS_GAHP_STATUS_CACHE_TTL", "seconds a job's status is reused before one bulk query refreshes every job's (default 30; negative: query each job)"},
 	{"TAPIS_GAHP_MAX_REQUESTS_PER_SECOND", "requests per second to each Tapis tenant (default 5; 0: unlimited)"},
 	{"TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT", "concurrent requests to each Tapis tenant (default 16; 0: unlimited)"},
@@ -219,6 +221,12 @@ func run() error {
 			stateDir = filepath.Join(home, ".tapis_gahp")
 		}
 	}
+	// Where htcondor-tapis login and setup keep the job owner's files. The
+	// gridmanager sets HOME to the owner's home directory.
+	userDir := expandHome(s.get("TAPIS_GAHP_USER_DIR"))
+	if userDir == "" {
+		userDir = filepath.Join(homeDir(), ".tapis")
+	}
 	be := backend.New(client, backend.Config{
 		ExecSystemID:        s.get("TAPIS_GAHP_EXEC_SYSTEM"),
 		AppID:               s.get("TAPIS_GAHP_APP_ID"),
@@ -229,6 +237,9 @@ func run() error {
 		MaxTransfers:        s.integer("TAPIS_GAHP_MAX_TRANSFERS", 8),
 		NoDefaultCredential: tokens == nil,
 		CreddSource:         creddSource,
+		// The job owner's own login and setup, for jobs that name neither.
+		DefaultCredentialFile: filepath.Join(userDir, "credential.json"),
+		SetupRecord:           filepath.Join(userDir, "setup.json"),
 		RateLimit: &ratelimit.Options{
 			RequestsPerSecond: float64(s.integer("TAPIS_GAHP_MAX_REQUESTS_PER_SECOND", 5)),
 			MaxInFlight:       s.integer("TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT", 16),
@@ -261,6 +272,18 @@ func currentUmask() os.FileMode {
 	old := syscall.Umask(0o022)
 	syscall.Umask(old)
 	return os.FileMode(old)
+}
+
+// homeDir is the job owner's home directory; the gridmanager may start the
+// GAHP without HOME.
+func homeDir() string {
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return h
+	}
+	if u, err := user.Current(); err == nil {
+		return u.HomeDir
+	}
+	return ""
 }
 
 func expandHome(p string) string {

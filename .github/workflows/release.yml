@@ -58,6 +58,11 @@ jobs:
           cp "dist/htcondor-tapis-linux-${ARCH}" htcondor-tapis
           tar -czf "artifacts/${name}.tar.gz" tapis_gahp htcondor-tapis packaging/50-tapis-gahp.conf LICENSE README.md docs/admin.md docs/tacc.md
           cp dist/*.rpm dist/*.deb artifacts/
+          # Unversioned copies, so releases/latest/download/<name> always
+          # names the newest package.
+          case "$ARCH" in amd64) rpmarch=x86_64 ;; arm64) rpmarch=aarch64 ;; esac
+          cp dist/*.rpm "artifacts/tapis-gahp.${rpmarch}.rpm"
+          cp dist/*.deb "artifacts/tapis-gahp_${ARCH}.deb"
           (cd artifacts && for f in *; do sha256sum "$f" > "$f.sha256"; done)
           ls -l artifacts
 

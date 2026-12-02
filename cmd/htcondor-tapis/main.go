@@ -7,6 +7,7 @@
 //	htcondor-tapis setup --from stampede3-tapis --root $SCRATCH   # system, SSH credential, app
 //	htcondor-tapis app register --system ID       # just the runner app
 //	htcondor-tapis verify                         # check it all, change nothing
+//	htcondor-tapis test [--project P]             # run a small job through tapis_gahp
 //	htcondor-tapis refresh --access-token-out /path/token [--daemon]
 //	htcondor-tapis show
 //	htcondor-tapis revoke
@@ -55,6 +56,7 @@ commands:
                  your SSH credential on it, and the runner app
   app register   register the runner app on a system
   verify         check, changing nothing, that tapis_gahp can run your jobs
+  test           run one small job through tapis_gahp and report each step
   refresh        refresh the credential and write the access token
   show           show the credential's identity and expiry (no secrets)
   revoke         revoke the credential's tokens and delete it
@@ -89,6 +91,8 @@ func main() {
 		err = appCmd(ctx, os.Args[2:])
 	case "verify":
 		err = verifyCmd(ctx, os.Args[2:])
+	case "test":
+		err = testCmd(ctx, os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return

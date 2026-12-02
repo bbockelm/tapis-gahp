@@ -44,12 +44,30 @@ condor_submit -> schedd -> condor_gridmanager (one per user)
 
 ## Install
 
-From a release (`v0.1.0` and later), install the RPM or DEB for your
-architecture from <https://github.com/bbockelm/tapis-gahp/releases>. It
-installs `/usr/libexec/condor/tapis_gahp`, `/usr/bin/htcondor-tapis` and
-`/etc/condor/config.d/50-tapis-gahp.conf`, which sets `TAPIS_GAHP`. Setting
-it routes only `grid_resource = batch tapis` jobs; other `batch` jobs keep
-using the blahp.
+The access point needs HTCondor already installed (the package depends on
+`condor`). On Enterprise Linux 8 or 9:
+
+```
+sudo dnf install https://github.com/bbockelm/tapis-gahp/releases/latest/download/tapis-gahp.x86_64.rpm
+```
+
+On Debian or Ubuntu:
+
+```
+curl -LO https://github.com/bbockelm/tapis-gahp/releases/latest/download/tapis-gahp_amd64.deb
+sudo apt install ./tapis-gahp_amd64.deb
+```
+
+For ARM, use `tapis-gahp.aarch64.rpm` or `tapis-gahp_arm64.deb`. The same
+command upgrades. A particular version is at
+`https://github.com/bbockelm/tapis-gahp/releases/download/v<version>/`,
+with SHA-256 checksums next to each file.
+
+The package installs `/usr/libexec/condor/tapis_gahp`,
+`/usr/bin/htcondor-tapis` and `/etc/condor/config.d/50-tapis-gahp.conf`,
+which sets `TAPIS_GAHP`; run `condor_reconfig`. Setting it routes only
+`grid_resource = batch tapis` jobs; other `batch` jobs keep using the
+blahp.
 
 From source:
 
@@ -65,13 +83,17 @@ tenant once, after logging in. On TACC:
 ```
 htcondor-tapis login
 htcondor-tapis setup --from stampede3-tapis --root $SCRATCH
+htcondor-tapis verify
+htcondor-tapis test
 ```
 
 `setup` creates an execution system that runs plain jobs (a copy of the
 public one, with the `ZIP` runtime and TMS SSH keys), the user's SSH
-credential on it, and the runner app, and prints a complete submit file
-that uses them. Steps already done are left alone. `htcondor-tapis verify` then checks
-all of it, changing nothing. See [tacc.md](tacc.md).
+credential on it, and the runner app, records them in
+`~/.tapis/setup.json`, and prints a complete submit file. Steps already
+done are left alone. `verify` checks all of it, changing nothing. `test`
+starts `tapis_gahp` itself and runs a small job through it, reporting each
+step. See [tacc.md](tacc.md).
 
 ## Configure HTCondor
 
@@ -102,14 +124,8 @@ output = job.out
 error  = job.err
 log    = job.log
 
-# Where and as whom: the tenant, your credential, your system and app.
-+remote_TapisBaseUrl      = "https://tacc.tapis.io"
-+remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"
-+remote_TapisExecSystemId = "stampede3-alice"
-+remote_TapisAppId        = "htcondor-runner-alice"
-
-# The batch job: a logical queue of the system, the allocation
-# (sbatch --account), the run time in seconds, and cores per node.
+# A logical queue of the system, the allocation (sbatch --account),
+# the run time in seconds, and cores per node.
 batch_queue   = skx-dev
 batch_project = TG-ABC123456
 batch_runtime = 3600
@@ -117,12 +133,30 @@ batch_runtime = 3600
 queue
 ```
 
-- `+remote_TapisTokenFile` is the user's credential from `htcondor-tapis
-  login`. A credential kept in the credd is named with
+The GAHP runs as the job owner, and finds in the owner's `~/.tapis`:
+
+- the credential `htcondor-tapis login` wrote (`credential.json`);
+- the system and app `htcondor-tapis setup` made (`setup.json`). Without
+  it, the app defaults to `htcondor-runner-<tapis user>`, the one `setup`
+  registers.
+
+A job submitted from another account, or using another tenant, system or
+credential, names them:
+
+```
++remote_TapisBaseUrl      = "https://tacc.tapis.io"
++remote_TapisTokenFile    = "/home/alice/.tapis/credential.json"
++remote_TapisExecSystemId = "stampede3-alice"
++remote_TapisAppId        = "htcondor-runner-alice"
+```
+
+- A credential kept in the credd is named with
   `+remote_TapisCreddService = "tapisgahp"` (or `+remote_TapisCreddHandle`)
-  instead.
+  instead of `+remote_TapisTokenFile`.
 - `+remote_RequestCpus` is needed because the gridmanager does not pass
-  `request_cpus` to the GAHP; without it Tapis asks for one core.
+  `request_cpus` to the GAHP; without it Tapis asks for one core. HTCondor
+  has no first-class submit command for these attributes; `+remote_X` and
+  `MY.remote_X` are the same.
 - Comments in submit files (and HTCondor configuration) go on lines of
   their own: `batch_runtime = 3600 # seconds` makes `# seconds` part of the
   value.
@@ -150,20 +184,21 @@ other than the GAHP's needs a credential of its own.
 
 ### Administrator defaults (optional)
 
-An administrator can set defaults so jobs leave out some `+remote_Tapis`
-lines. This only shortens submit files; a job's own attributes win.
+Each setting comes from the job, else the administrator's configuration,
+else the owner's `~/.tapis`. An administrator can set defaults for jobs
+that name nothing and whose owners have not run `setup`:
 
 ```
 # /etc/condor/config.d/60-tapis.conf
 TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
-TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json
+TAPIS_GAHP_EXEC_SYSTEM = stampede3-{tapis_user}
+TAPIS_GAHP_APP_ID = htcondor-runner-{tapis_user}
 ```
 
-The tenant and each user's credential file make sense as defaults. A system
-and app belong to the Tapis user who made them, so on an access point with
-several users `TAPIS_GAHP_EXEC_SYSTEM` and `TAPIS_GAHP_APP_ID` stay in the
-job; on a single-user or single-identity access point (a GlideinWMS factory
-entry, a service account) they can be defaults too.
+`{tapis_user}` in the system and app ids is replaced by each job's Tapis
+username (from its credential), so one line serves every user whose
+system and app follow `setup`'s names. Setting `TAPIS_GAHP_CREDENTIAL_FILE`
+or `TAPIS_GAHP_USE_CREDD` replaces the `~/.tapis/credential.json` default.
 
 ### Settings
 
@@ -176,11 +211,12 @@ same name.
 | `TAPIS_GAHP_BASE_URL` | | Tenant URL |
 | `TAPIS_GAHP_USE_CREDD` | false | Read each user's credential from the credd |
 | `TAPIS_GAHP_CREDD_SERVICE` | `tapisgahp` | credd service name of the credential |
-| `TAPIS_GAHP_CREDENTIAL_FILE` | | An `htcondor-tapis` credential file; the GAHP refreshes it |
+| `TAPIS_GAHP_CREDENTIAL_FILE` | `~/.tapis/credential.json` | An `htcondor-tapis` credential file; the GAHP refreshes it |
+| `TAPIS_GAHP_USER_DIR` | `~/.tapis` | Where the owner's `credential.json` and `setup.json` are looked for |
 | `TAPIS_GAHP_TOKEN_FILE` | | A file holding an access token, re-read when it changes |
 | `TAPIS_GAHP_USERNAME`, `TAPIS_GAHP_PASSWORD_FILE` | | Password grant, for service accounts only |
-| `TAPIS_GAHP_EXEC_SYSTEM` | | Default execution system |
-| `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | | The runner app; version defaults to the latest |
+| `TAPIS_GAHP_EXEC_SYSTEM` | `setup.json` | Default execution system; `{tapis_user}` is replaced |
+| `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | `setup.json`, else `htcondor-runner-{tapis_user}` | The runner app; version defaults to the latest |
 | `TAPIS_GAHP_STAGING_DIR` | `htcondor-jobs` | Job directories, relative to the system's `rootDir` |
 | `TAPIS_GAHP_STATE_DIR` | `~/.tapis_gahp` | Per-user cache of finished jobs |
 | `TAPIS_GAHP_CLEANUP` | true | Delete a job's remote directory after its outputs arrive |
@@ -213,17 +249,17 @@ This asks for an access token copied from the tenant's token page
 ### File (the default for users)
 
 The user runs `htcondor-tapis login`, which writes the credential to
-`~/.tapis/credential.json`, mode 0600, and the job names it:
+`~/.tapis/credential.json`, mode 0600. The GAHP uses that file when the
+job names no credential and the administrator has configured none. A job
+can name a different file:
 
 ```
-+remote_TapisTokenFile = "$ENV(HOME)/.tapis/credential.json"
++remote_TapisTokenFile = "/home/alice/.tapis/other-tenant.json"
 ```
 
 The GAHP runs as the user and refreshes the file in place. Several GAHPs and
 `htcondor-tapis` can share it; refreshes are serialized with a lock file
 beside it. The refresh token sits on disk, readable by the user only.
-
-Administrator default: `TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json`.
 
 ### credd (keeps the refresh token off the user's disk)
 
@@ -337,7 +373,9 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
 
 - **Diagnosing.** `htcondor-tapis verify`, run as the user, checks the
   credential, the system, Tapis's login to it, the app and the HTCondor
-  settings, and says how to fix each failure.
+  settings, and says how to fix each failure. `htcondor-tapis test` then
+  runs a small job through the installed `tapis_gahp` without HTCondor,
+  reporting each step.
 - **Logs.** The gridmanager log (`GridmanagerLog.<user>`) records each GAHP
   command and reply. Set `TAPIS_GAHP_LOG = /var/log/condor/TapisGahpLog.$ENV(USER)`
   and `TAPIS_GAHP_DEBUG = true` for the GAHP's own log.
@@ -352,12 +390,12 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
   | Reason | Cause |
   |---|---|
   | `no Tapis credential in the credd ...` | The user has not stored one, or it was swept |
-  | `no Tapis credential: set +remote_TapisTokenFile ...` | No GAHP-wide credential is configured and the job names none |
+  | `no Tapis credential: run htcondor-tapis login ...` | The job names no credential, none is configured, and the owner has no `~/.tapis/credential.json` |
   | `the Tapis refresh token has expired ...` | The user must log in again |
   | `Tapis job failed: ...` | The job failed in Tapis; the rest is Tapis's last message |
   | `Output files missing on the execution system: ...` | A `transfer_output_files` entry was not produced |
   | `staging inputs took longer than ...` | Inputs did not upload within `TAPIS_GAHP_SUBMIT_TIMEOUT` |
-  | `no Tapis execution system` / `no Tapis app` | Set `TAPIS_GAHP_EXEC_SYSTEM` / `TAPIS_GAHP_APP_ID`, or the job's `+remote_` override |
+  | `no Tapis execution system` / `no Tapis app` | The owner has not run `htcondor-tapis setup`; or set `TAPIS_GAHP_EXEC_SYSTEM` / `TAPIS_GAHP_APP_ID`, or the job's `+remote_` attribute |
 
 - **Load on Tapis.** The gridmanager asks about each job about once a
   minute. The GAHP answers queued and running jobs from one jobs search per

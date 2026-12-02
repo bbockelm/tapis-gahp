@@ -1,392 +1,201 @@
 # tapis-gahp design
 
-`tapis_gahp` lets HTCondor run jobs on HPC systems through a
-[Tapis v3](https://tapis.readthedocs.io) tenant. It is a GAHP: a helper process
-the gridmanager starts and drives over stdin/stdout.
+`tapis_gahp` runs HTCondor grid-universe jobs on HPC systems through a
+[Tapis v3](https://tapis.readthedocs.io) tenant. It is a GAHP: a helper the
+gridmanager starts, as the job owner, and drives over stdin/stdout.
+`htcondor-tapis` is the command users and administrators run around it.
 
-The goal for the first version is a drop-in replacement: it speaks the blahp
-protocol, so a stock HTCondor runs it with configuration only, no code changes.
+## How HTCondor reaches it
 
-## Choosing the protocol
+- **The blahp dialect.** Its model (submit a described job to a batch
+  system, poll by id, cancel) matches Tapis Jobs, a REST facade over Slurm.
+  The protocol layer is [golang-gahp](https://github.com/bbockelm/golang-gahp),
+  checked against the real blahpd and the real gridmanager.
+- **Routing without code changes.** `INFNBatchJob` reads `<batch-type>_GAHP`
+  before `BATCH_GAHP`, so `grid_resource = batch tapis` with
+  `TAPIS_GAHP = /usr/libexec/condor/tapis_gahp` sends only these jobs here.
+  Anything after the batch type (`batch tapis user@host`) would make the
+  gridmanager use a remote GAHP over SSH instead.
+- **Per-job settings.** The gridmanager copies every `REMOTE_<attr>` job
+  attribute into the submit ad as `<attr>`, so `+remote_TapisExecSystemId`
+  reaches the GAHP as `TapisExecSystemId`. Attributes in `CERequirements`
+  (HTCondor-CE routes) are read too (`blah.JobAttr`).
+- **Local mode.** The gridmanager transfers no files for a local batch GAHP:
+  it passes `Iwd`, `Cmd`, `In`/`Out`/`Err`, `TransferInput`,
+  `TransferOutput` and remaps, and takes `JobStatus = 4` to mean the outputs
+  are in place. `tapis_gahp` moves files both ways through the Tapis Files
+  API.
 
-HTCondor's gridmanager has a client for each GAHP dialect it knows: blahp
-(`batch`), ARC REST (`arc`), EC2, GCE, Azure and the Condor-C GAHP. For Tapis
-the blahp dialect is the right one:
+## A job's life
 
-- **Its model matches Tapis.** It submits a described job to a batch system,
-  polls status by job id, and cancels. Tapis Jobs is a REST facade over Slurm.
-- **No C++ change is needed to select it.**
-  `INFNBatchJob::INFNBatchJob` reads `<batch-type>_GAHP` before `BATCH_GAHP`,
-  so `grid_resource = batch tapis` with `TAPIS_GAHP = /path/to/tapis_gahp`
-  routes only Tapis jobs to this binary. Other batch types keep using the
-  blahp.
-- **It carries per-job extensions with no C++ change.** `buildSubmitAd`
-  copies every `REMOTE_<attr>` job attribute into the submit ad as `<attr>`.
-  For example, `+remote_TapisExecSystemId = "frontera"` reaches the GAHP as
-  `TapisExecSystemId`.
-- **HTCondor-CE uses the same path.** A CE route with
-  `GridResource = "batch tapis"` should send CE jobs to Tapis. This is not yet
-  tested.
-- **The ARC dialect does not fit.** ARC's client in the gridmanager is tied to
-  ARC's own REST resource model and delegation. The GCE, EC2 and Azure
-  dialects manage VMs.
+1. **Submit.** Resolve the job's tenant, credential, system and app (below).
+   Look for a live Tapis job from an earlier submit of the same job (below).
+   Create `<staging dir>/<JobDirectory>-<random>` on the system, upload the
+   executable, stdin, inputs and a wrapper script (`.htcondor_job.sh`); URL
+   inputs become Tapis `fileInputs`. Submit with that directory as the exec,
+   input and output directory, `archiveMode = NEVER`, the resources mapped
+   from the ad, tags, and a `notes.htcondor` record of the system,
+   directory, `Iwd`, outputs and submit key. The whole submit has a deadline
+   (`TAPIS_GAHP_SUBMIT_TIMEOUT`, 240 s) below the gridmanager's 300 s.
+2. **The wrapper** sets the environment, runs the executable with its
+   arguments and redirections, writes the exit code to
+   `.htcondor_exit_status`, and always exits 0, so a `FAILED` Tapis job means
+   "could not run" and the job's own exit code reaches HTCondor exactly.
+3. **Status.**
 
-### Local mode, not remote
-
-With a local batch GAHP the gridmanager does no file transfer. It hands the
-GAHP the job's `Iwd`, `Cmd`, `TransferInput`, `TransferOutput`, `Out` and
-`Err`, and treats `JobStatus = 4` from `BLAH_JOB_STATUS` as "finished, outputs
-in place" (`GM_TRANSFER_OUTPUT` skips straight to `GM_DONE_SAVE`). Remote mode
-(`batch tapis user@host`) would add `remote_gahp` over ssh and the FT-GAHP,
-and Tapis already does that work.
-
-So `tapis_gahp` owns file transfer in both directions:
-
-- **Stage-in** happens in `BLAH_JOB_SUBMIT`. The GAHP uploads the inputs
-  through the Tapis Files API.
-- **Stage-out** happens in `BLAH_JOB_STATUS`. Once Tapis reports `FINISHED`,
-  the GAHP downloads the outputs, and only then reports status 4.
-
-## Architecture
-
-```
-schedd -> gridmanager --(blahp GAHP protocol on stdin/stdout)--> tapis_gahp --(HTTPS)--> Tapis tenant --> Slurm
-                                                                     |
-                                                          golang-gahp/blah (protocol)
-                                                          tapis-gahp/backend (Tapis logic)
-```
-
-| Repository / package | Role |
-|---|---|
-| `golang-gahp/wire` | GAHP escaping and line parsing, matching `escapeGahpString` and `read_argv`. |
-| `golang-gahp/server` | Generic GAHP server: greeting, `COMMANDS`, `VERSION`, `QUIT`, `RESULTS`, `ASYNC_MODE_*`, the `R` notification, a concurrency limit. |
-| `golang-gahp/client` | GAHP client used in tests, and usable by future Go consumers. |
-| `golang-gahp/blah` | The blahp dialect: `Backend` interface, exact result-line shapes, job-ad helpers (V1/V2 args and env, remaps). |
-| `tapis-gahp/tapis` | Tapis v3 REST client: tokens, systems, apps, files, jobs. |
-| `tapis-gahp/internal/jobspec` | Submit ad -> normalized job; renders the job wrapper script. |
-| `tapis-gahp/backend` | `blah.Backend` on Tapis: stage-in, submit, status mapping, stage-out. |
-| `tapis-gahp/cmd/tapis_gahp` | The binary; configuration. |
-| `tapis-gahp/minitapis` | Mock Tapis for CI (see "Testing"). |
-
-### How a job runs
-
-1. **Submit (`BLAH_JOB_SUBMIT`).**
-   - Parse the ad. Pick the exec system and app: configuration first, then any
-     per-job `REMOTE_Tapis*` override.
-   - Create `<TAPIS_GAHP_STAGING_DIR>/<JobDirectory>-<random>` on the exec
-     system. `JobDirectory` is the gridmanager's per-job sandbox name. The
-     random suffix keeps a resubmission after hold and release out of the old
-     directory.
-   - Upload the executable, stdin and `TransferInput` files and directories.
-     URL inputs become Tapis `fileInputs`, and Tapis fetches them itself.
-   - Upload `.htcondor_job.sh`, a generated wrapper script.
-   - `POST /v3/jobs/submit` with:
-     - exec, input and output dirs all set to that directory, and
-       `archiveMode = NEVER`;
-     - `appArgs = [.htcondor_job.sh]`;
-     - resources mapped from the ad;
-     - a `notes.htcondor` record of the system, directory, `Iwd` and output
-       list.
-   - Return the job id `tapis/<uuid>`.
-   - The whole submit, stage-in included, has a deadline
-     (`TAPIS_GAHP_SUBMIT_TIMEOUT`, 240 s), shorter than the gridmanager's
-     `GRIDMANAGER_GAHP_CALL_TIMEOUT` (300 s). After that the gridmanager
-     forgets the request, and a Tapis job submitted afterwards would run
-     untracked. Large inputs should be given as URLs, which Tapis fetches.
-2. **The wrapper.** It sets the job's environment and runs the executable with
-   its arguments, using stdin/stdout/stderr redirection. It writes the exit
-   code to `.htcondor_exit_status` and **always exits 0**. As a result:
-   - Tapis's own verdict, `FAILED` with `JOB_REMOTE_OUTCOME_ERROR`, means only
-     "could not run".
-   - The job's real exit code reaches HTCondor exactly. Tapis's
-     `remoteResultInfo` is Slurm's `exit:signal` for batch jobs and is not
-     needed.
-3. **Status (`BLAH_JOB_STATUS`).** `GET /v3/jobs/{uuid}` is mapped onto
-   HTCondor states:
-
-   | Tapis | HTCondor `JobStatus` |
+   | Tapis | `JobStatus` |
    |---|---|
-   | PENDING, PROCESSING_INPUTS, STAGING_*, SUBMITTING_JOB, QUEUED, BLOCKED | 1 Idle |
+   | PENDING, PROCESSING_INPUTS, STAGING_*, SUBMITTING_JOB, QUEUED, BLOCKED, PAUSED | 1 Idle |
    | RUNNING, ARCHIVING | 2 Running |
-   | PAUSED | 1 Idle (a hold would make the gridmanager cancel a job that can resume) |
-   | FAILED | 5 Held, with Tapis's `lastMessage` as `HoldReason` |
-   | CANCELLED | 3 Removed (the gridmanager holds: "removed from batch queue manually") |
-   | FINISHED | stage-out, then 4 Completed with `ExitCode` |
+   | FAILED | 5 Held, with Tapis's last message |
+   | CANCELLED | 3 Removed |
+   | FINISHED | outputs fetched, then 4 Completed with `ExitCode` |
 
-   On `FINISHED`:
-   - Read `.htcondor_exit_status`.
-   - Download `Out`, `Err` and `TransferOutput` (honoring
-     `TransferOutputRemaps`) to the AP. Each file is written to a temp file
-     and renamed into place.
-   - Record the final status ad under `TAPIS_GAHP_STATE_DIR`, so repeated
-     polls do not re-fetch.
-   - Delete the remote directory (`TAPIS_GAHP_CLEANUP`).
+   On `FINISHED` the GAHP reads the exit code, downloads `Out`, `Err` and
+   `TransferOutput` (with remaps; atomic writes; the user's umask), records
+   the final status ad in `TAPIS_GAHP_STATE_DIR`, and deletes the remote
+   directory. This runs once per job, detached from the request; polls
+   meanwhile report Running. A missing output is a hold.
+4. **Cancel** cancels the Tapis job (a terminal or unknown job counts as
+   success) and deletes its directory once it is terminal.
+5. **Ping** succeeds without a GAHP-wide credential, so configuration and
+   credential problems hold the job with a reason instead of leaving it
+   idle.
 
-   Stage-out runs once per job, detached from the request. A poll that
-   arrives while a long transfer is still running reports 2 Running. A
-   failed attempt is returned as an error to the poll that finds it, so the
-   gridmanager counts it (and holds the job after
-   `BATCH_GAHP_CHECK_STATUS_ATTEMPTS`); the next poll retries.
+## What a job names, and defaults
 
-   A missing `transfer_output_files` entry, or a missing exit-status file,
-   reports 5 Held with a reason.
-4. **Cancel (`BLAH_JOB_CANCEL`).** `POST /v3/jobs/{uuid}/cancel`. A job that
-   is already terminal, or unknown to Tapis, counts as success. Once the job
-   is terminal, its remote directory is deleted. This also covers jobs held
-   for missing outputs and then removed.
-5. **Ping (`BLAH_PING`).** `GET /v3/systems/{exec system}`, which must be
-   enabled.
+Each setting comes from the job, else the administrator's default, else the
+job owner's own `htcondor-tapis` files (`TAPIS_GAHP_USER_DIR`, default
+`~/.tapis`; the gridmanager sets `HOME` to the owner's home):
 
-### Restart safety
+| Setting | Job attribute | Administrator default | Owner's default |
+|---|---|---|---|
+| Credential | `TapisTokenFile`, `TapisCreddService`, `TapisCreddHandle` | `TAPIS_GAHP_CREDENTIAL_FILE`, `_TOKEN_FILE`, `_USE_CREDD` | `credential.json` (`htcondor-tapis login`) |
+| Tenant | `TapisBaseUrl` | `TAPIS_GAHP_BASE_URL` | the credential's |
+| System | `TapisExecSystemId` | `TAPIS_GAHP_EXEC_SYSTEM` | `setup.json` (`htcondor-tapis setup`) |
+| App | `TapisAppId`, `TapisAppVersion` | `TAPIS_GAHP_APP_ID`, `_APP_VERSION` | `setup.json`, else `htcondor-runner-<tapis user>` |
+| Staging dir | `TapisStagingDir` | `TAPIS_GAHP_STAGING_DIR` | `htcondor-jobs` (relative to the system's `rootDir`) |
 
-`BLAH_JOB_STATUS` carries only the job id, so everything needed to finish a
-job lives in the Tapis job's `notes`:
+System and app values may contain `{tapis_user}`, the credential's Tapis
+username. So a user who has run `htcondor-tapis login` and `setup` on the
+access point needs no Tapis attributes in the submit file.
 
-- the exec system;
-- the job directory;
-- the AP-side `Iwd`;
-- the list of outputs.
-
-A restarted GAHP can therefore finish jobs submitted by an earlier one. The
-local state directory only caches completed results.
-
-### Configuration
-
-Each knob is resolved in this order: a flag (`--base-url`), then an
-environment variable of the knob's name, then the HTCondor config (read with
-golang-htcondor's `config` package, subsystem `TAPIS_GAHP`).
-
-| Knob | Meaning |
+| Submit ad | Tapis |
 |---|---|
-| `TAPIS_GAHP_BASE_URL` | Tenant URL, e.g. `https://tacc.tapis.io` |
-| `TAPIS_GAHP_CREDENTIAL_FILE` | An `htcondor-tapis` credential bundle; the GAHP refreshes it |
-| `TAPIS_GAHP_TOKEN_FILE` | JWT file, re-read when it changes (e.g. kept fresh by `htcondor-tapis refresh --daemon`); a bundle here is also accepted |
-| `TAPIS_GAHP_USE_CREDD` | Read each user's bundle from the credd (stored by `htcondor-tapis login --credd`) and refresh it there. Needs `TAPIS_GAHP_BASE_URL`; excludes the file and password knobs. |
-| `TAPIS_GAHP_CREDD_SERVICE` | credd service name of the bundle (default `tapisgahp`) |
-| `TAPIS_GAHP_USERNAME`, `TAPIS_GAHP_PASSWORD_FILE` | Password grant instead; renewed before the 4h expiry |
-| `TAPIS_GAHP_EXEC_SYSTEM` | Default exec system |
-| `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | The runner app (`internal/runnerapp`, registered by `htcondor-tapis setup`) |
-| `TAPIS_GAHP_STAGING_DIR` | Job dirs on the exec system, relative to its rootDir (default `htcondor-jobs`) |
-| `TAPIS_GAHP_STATE_DIR` | Local completion cache (default `~/.tapis_gahp`) |
-| `TAPIS_GAHP_CLEANUP` | Delete remote job dirs after stage-out (default true) |
-| `TAPIS_GAHP_MAX_TRANSFERS` | Concurrent transfers (default 8) |
-| `TAPIS_GAHP_SUBMIT_TIMEOUT` | Seconds a submit, stage-in included, may take (default 240). Keep it below `GRIDMANAGER_GAHP_CALL_TIMEOUT`. |
-| `TAPIS_GAHP_LOG`, `TAPIS_GAHP_DEBUG` | Logging. Without a log file, only warnings go to stderr, which the gridmanager copies into its log. |
-
-The gridmanager runs the GAHP as the job owner, one GAHP per owner, so
-`$ENV(HOME)` in a token-file path gives per-user Tapis credentials.
-
-### Submit-ad mapping
-
-| Submit ad (from the job) | Tapis |
-|---|---|
-| `RequestMemory` | `memoryMB` |
-| `NodeNumber` / `HostNumber` | `nodeCount` |
-| `SMPGranularity` / `HostSMPSize` | `coresPerNode` |
-| `BatchRuntime` (s) | `maxMinutes` (rounded up) |
 | `Queue` (`batch_queue`) | `execSystemLogicalQueue` |
-| `BatchProject` (`batch_project`) | `schedulerOptions: --account=<project>` |
-| `GPUNumber` (`request_gpus`) | `schedulerOptions: --gpus=<n>` |
-| `BatchExtraSubmitArgs` | `schedulerOptions` verbatim |
-| `TapisExecSystemId`, `TapisAppId`, `TapisAppVersion`, `TapisBaseUrl`, `TapisStagingDir` (`+remote_Tapis...`) | per-job overrides |
-| `TapisTokenFile` (`+remote_TapisTokenFile`) | the job's own credential (bundle or bare token) |
-| `TapisCreddHandle`, `TapisCreddService` | the job's own credential, kept in the credd (e.g. one per GlideinWMS frontend) |
+| `BatchProject` (`batch_project`) | `--account=` scheduler option |
+| `BatchRuntime` (`batch_runtime`, s) | `maxMinutes`, rounded up |
+| `RequestMemory` | `memoryMB` |
+| `SMPGranularity`, `HostSMPSize`, else `RequestCpus` | `coresPerNode` |
+| `NodeNumber`, `HostNumber` | `nodeCount` |
+| `GPUNumber` | `--gpus=` scheduler option |
+| `BatchExtraSubmitArgs` | scheduler options, verbatim |
+
+The gridmanager copies `RequestMemory` and `GPUNumber` but not
+`RequestCpus`, so a job sets `+remote_RequestCpus`.
+
+## Identity, restarts and repeated submits
+
+- **Job ids** carry what status and cancel need, since those commands carry
+  only the id: `tapis/<uuid>`, plus `?base=...&file=...` (or
+  `&credd=...&handle=...`) when the job's tenant or credential is not the
+  GAHP's default.
+- **Restarts.** Everything needed to finish a job is in the Tapis job's
+  notes, so a restarted GAHP finishes jobs an earlier one submitted. The
+  state directory only caches finished results.
+- **Repeated submits.** The gridmanager saves its sandbox id in the schedd
+  before submitting, and the submit ad's `JobDirectory` is built from it
+  (pool, schedd name, job id, submit time). The job is tagged
+  `htcondor-key-<hash>` with the full key in its notes. Before staging, a
+  search for a live job with that tag (`tags.contains`, which Tapis maps to
+  a Postgres array overlap) finds one whose full key matches, and the submit
+  returns it. The GAHP warns at startup when `COLLECTOR_HOST` or
+  `GLOBAL_JOB_ID_WITH_TIME` make the key less than unique.
+
+## Load on the tenant
+
+- **Status.** The gridmanager asks about each job separately (it has no
+  bulk status command for batch jobs). The GAHP answers from a cache
+  (golang-gahp's `BulkStatuser`): every `TAPIS_GAHP_STATUS_CACHE_TTL` (30 s)
+  one `GET /v3/jobs/search?uuid.in=...` per credential, 100 ids per query,
+  answers queued, running and cancelled jobs. Finished and failed jobs go to
+  the per-job path, which fetches outputs or the failure message.
+- **Rate limits.** Each tenant's requests pass through golang-gahp's
+  `ratelimit` transport (`TAPIS_GAHP_MAX_REQUESTS_PER_SECOND`, 5;
+  `_IN_FLIGHT`, 16). A 429 or 503 with `Retry-After` holds every request to
+  that tenant until then. Limits are per GAHP, which is per user per schedd.
+- **Retries.** Idempotent calls retry on connection errors, 429 and 502-504;
+  a 401 refreshes the token once.
 
 ## Credentials
 
-### Tapis identity model (from the authenticator and tokens-service source)
+- A Tapis access token is a JWT with no scopes: it carries the user's whole
+  identity, for a few hours. Long-running use needs a refresh token, which
+  needs an OAuth client. `htcondor-tapis create-client` makes one from a
+  token copied from the tenant's web page, and `htcondor-tapis login` uses
+  the device flow (the user approves in a browser), so no password passes
+  through these tools. Logins to the clusters (TMS keys) stay inside Tapis.
+- **Stores** (`tapiscred`): a file (JSON, 0600, refreshes serialized with a
+  lock file), or the credd (`STORE_CRED` in OAuth mode with
+  `NeedRefresh = false`, so no credmon touches it; read back with
+  `CREDD_GET_TOKEN`, which returns only the caller's own). The GAHP refreshes
+  either in place. A refresh does not invalidate the refresh token used, so
+  GAHPs sharing a credential need no coordination.
+- **Access tokens only:** `htcondor-tapis refresh --daemon
+  --access-token-out F` keeps a token file fresh on another host (e.g. a
+  GlideinWMS frontend); the GAHP re-reads it when it changes.
 
-- Every call carries `X-Tapis-Token`, an RS256 JWT. It has no scopes and no
-  audience, so it carries the user's whole Tapis identity.
-- Cluster logins (e.g. TMS keys) are registered with the Systems service and
-  never leave Tapis. The JWT is the only thing to delegate.
-- Refresh tokens are issued only to grants that present an OAuth client (id
-  and key). Refreshing needs the same client, and each refresh issues a new
-  refresh token.
-- The device-code grant always yields a refresh token, because Tapis looks up
-  the client key itself.
-- `/v3/oauth2/tokens/oidc` returns a standard OAuth2 response but drops the
-  refresh token. The regular endpoint wraps everything in the Tapis envelope.
-  So neither works with generic OAuth2 clients such as HTCondor's OAuth
-  credmon.
-- Service delegation tokens and `X-Tapis-User` impersonation are reserved for
-  Tapis's own services.
+## htcondor-tapis
 
-### What exists
+`create-client`, `login`, `show`, `refresh`, `revoke` manage the credential
+(`--credd` and `--credd-handle` select the credd). `setup` copies a public
+system (host, scheduler, queues) into one owned by the user with a `ZIP`
+runtime and `TMS_KEYS` login, creates the SSH credential through TACC's key
+service, registers the runner app (built into the command), records them in
+`setup.json`, and prints a submit file. `verify` checks all of that and the
+HTCondor configuration without changing anything. `test` starts
+`tapis_gahp` itself, submits a small job over the GAHP protocol, and reports
+each step until the outputs are back.
 
-| Piece | Purpose |
-|---|---|
-| `tapiscred` package | A credential bundle (`{base_url, client_id, client_key, refresh_token, access_token, expiries}`); password and device-code login; a `Store` interface (`FileStore`: JSON, 0600, refreshes serialized with a lock file; `tapiscred/credd`: the HTCondor credd); a refreshing token source |
-| `htcondor-tapis` CLI | `create-client`, `login`, `setup` (system, TMS SSH credential, runner app), `app register`, `refresh [--access-token-out F] [--format raw\|credmon] [--daemon]`, `show`, `revoke`; `--credd` selects the credd instead of a file. Runs anywhere, e.g. a GlideinWMS frontend keeping an access token fresh at a known path. |
-| credd credential | `TAPIS_GAHP_USE_CREDD = true`: the GAHP reads the job owner's bundle from the credd, refreshes it in memory, and writes it back. See below. |
-| GAHP-wide credential | `TAPIS_GAHP_CREDENTIAL_FILE` (a bundle; the GAHP refreshes it) or `TAPIS_GAHP_TOKEN_FILE` (a bare token, re-read on change; a bundle there also works) |
-| Per-job credential | `+remote_TapisTokenFile = "/abs/path"` (a bundle or a bare token) or `+remote_TapisCreddHandle` (a credd credential). Status and cancel carry only the job id, so the id carries the job's context: `tapis/<uuid>?base=<tenant>&file=<path>` or `...&credd=<service>&handle=<h>`; a job on the GAHP's own tenant and credential keeps `tapis/<uuid>`. Ids from before this (`tapis/<uuid>` with a `<state>/<uuid>.cred` record) still work. With no GAHP-wide credential, every job must bring one, and `BLAH_PING` succeeds without checking. |
+## Tapis behavior that shapes the design
 
-### Delegation patterns
-
-- **GlideinWMS, credentials at the factory.** The factory operator stores
-  each frontend identity's credential in the factory's credd under a handle
-  (`htcondor-tapis login --credd --credd-handle <h>`), and the entry sets
-  `+remote_TapisCreddHandle` (see docs/admin.md, "GlideinWMS factories").
-- **GlideinWMS, credentials at the frontend.** The frontend runs
-  `htcondor-tapis refresh --daemon --access-token-out F` and ships `F` (a
-  4 h access token) to the factory, which sets `+remote_TapisTokenFile` to
-  where it stored the file. The refresh token and client key never leave
-  the frontend.
-- **A user at an AP (e.g. IceCube).** The user runs `htcondor-tapis login
-  --credd` once (with `TAPIS_GAHP_USE_CREDD = true`), or keeps a bundle file
-  (`TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json`, or a
-  per-job `+remote_TapisTokenFile`). Either way the GAHP maintains the
-  bundle itself.
-
-### credd mode
-
-The bundle lives in the credd, so no refresh token sits on disk owned by the
-user.
-
-- `htcondor-tapis login --credd` sends the bundle to the local credd with
-  `STORE_CRED` (OAuth mode, service `tapisgahp`, `NeedRefresh = false`). The
-  credd writes it as `SEC_CREDENTIAL_DIRECTORY_OAUTH/<user>/tapisgahp.use`:
-  root-owned, mode 0600, compact JSON. With `NeedRefresh = false` no
-  credmon touches it, and no credmon is needed.
-- The GAHP runs as the job owner. It reads the bundle with
-  `CREDD_GET_TOKEN`, which returns only the authenticated caller's own
-  credentials over an encrypted connection. It refreshes in memory and
-  writes the result back with `STORE_CRED`.
-- Several GAHPs (one per schedd) may refresh the same bundle at once. There
-  is no lock; the last write wins. A Tapis refresh does not invalidate the
-  refresh token it was made with, so every copy keeps working.
-- A missing bundle does not fail `BLAH_PING` (that would leave jobs idle
-  with no reason). It fails the submit, so the job is held with "no Tapis
-  credential in the credd (service tapisgahp); store one with `htcondor-tapis
-  login --credd`". The user stores one and releases the job.
-- The schedd marks a user's OAuth credentials for removal once the user has
-  had no jobs for `ABSENT_OWNER_LIFETIME` (5 min), and the credd deletes them
-  `SEC_CREDENTIAL_SWEEP_DELAY` (1 h) later. A user who has been idle that
-  long must log in again. Raise `SEC_CREDENTIAL_SWEEP_DELAY` to keep
-  credentials longer.
-- The shadow sends a job only the services named in its
-  `use_oauth_services`, so the bundle never reaches an execute node unless a
-  job names `tapisgahp`.
-
-Further options, not built: a gridmanager change that hands any credd
-service's `.use` file to grid jobs, as it does for X.509 proxies; and an
-OAuth-credmon change to unwrap the Tapis token envelope, so the credmon's
-web login could serve Tapis directly.
-
-## Load and repeated submits
-
-- **Bulk status.** The backend implements golang-gahp's `BulkStatuser`, so
-  BLAH_JOB_STATUS is answered from a cache. Every `TAPIS_GAHP_STATUS_CACHE_TTL`
-  (30s) one refresh groups the polled jobs by credential and asks
-  `GET /v3/jobs/search?uuid.in=...` (100 per query). Queued, running and
-  cancelled jobs are answered from it; FINISHED and FAILED jobs are left out
-  and go to the per-job `Status`, which fetches outputs or reads the failure
-  message. A failed search leaves its jobs to per-job status.
-- **Rate limits.** Each tenant's requests go through golang-gahp's
-  `ratelimit` transport: `TAPIS_GAHP_MAX_REQUESTS_PER_SECOND` (5) and
-  `TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT` (16), and a 429/503 `Retry-After`
-  holds that tenant's requests. Token refreshes are not limited.
-- **Repeated submits.** `blah.SubmitKey` is the gridmanager's
-  `JobDirectory` (pool, schedd, job, submit time; saved in the schedd before
-  the submit). The job is tagged `htcondor-key-<hash>` and the full key is
-  in its notes; before staging, `GET /v3/jobs/search?tags.contains=...&status.nin=FINISHED,CANCELLED,FAILED`
-  finds a live job, adopted only when the full key matches. (`tags` is a
-  text array; Tapis maps `contains`/`in` on it to Postgres `&&`.)
+- A BATCH job that exits non-zero ends `FAILED` (`SCHEDULER_TERMINATED`);
+  the always-exit-0 wrapper keeps that for "could not run".
+- Job submit rejects unknown JSON fields, and `appArgs` reject `& > < | ;`
+  and backquotes, so the job's arguments live in the wrapper.
+- File listings cap `limit` at 1000; the client pages.
+- Cancelling a terminal job returns 409; the client treats it as success.
+- New TMS keys are verified with the system's `defaultAuthnMethod`, so a
+  system needs `TMS_KEYS` for them to stick.
+- The Files API does not evaluate `HOST_EVAL($SCRATCH)`, so staging paths
+  are relative to `rootDir`, which `setup` sets to the user's scratch.
 
 ## Testing
 
-Real Tapis cannot run in CI. Its only supported install targets Kubernetes
-and runs about 40 containers: roughly 8 Postgres instances, 3 RabbitMQ
-brokers, Vault, and wildcard DNS with TLS. The "docker compose" mode has been
-"beta, partial" since deployer 1.3.7. So the CI target is **minitapis**, a Go
-mock of the Tapis endpoints the GAHP uses. It is written from the Tapis source
-and OpenAPI specs, and reproduces their quirks:
-
-- 200 (not 201) on token and submit;
-- 404-with-`"status":"success"` for missing jobs;
-- plain-text 401 bodies;
-- JSON-in-string job fields;
-- 409 when cancelling a terminal job;
-- ZIP-runtime execution with `tapisjob_app.sh`.
+Real Tapis needs Kubernetes and about 40 containers, so CI runs against
+**minitapis**, a mock written from the Tapis Java source and OpenAPI specs
+that reproduces its quirks (status codes, envelopes, JSON-in-string fields,
+ZIP-runtime execution, search operators, TMS credential checks).
 
 | Layer | What it proves |
 |---|---|
-| `golang-gahp/blah` `TestTranscript` | Byte-exact blahp wire output: `\r\n` endings, `S`/`E`/`F` replies, `R` notification, the result-line shapes the gridmanager ASSERTs on. |
-| `golang-gahp/test` (blahpd and gridmanager) | The protocol compared with the real blahpd, and the real gridmanager reading hostile strings. |
-| `golang-gahp` client/server tests | Concurrency, RESULTS batching, sync and async modes, threads limit. |
-| `internal/jobspec` tests | Ad parsing; the generated wrapper actually runs with hostile quoting. |
-| backend vs minitapis (Go) | Submit, status, stage-out, cancel, holds, restart from notes. |
-| `test/condor` (Go, CI) | A real mini pool started with golang-htcondor's test harness (master, collector, schedd, credd), the gridmanager running the built `tapis_gahp`, minitapis in-process. credd mode: hold with instructions, `htcondor-tapis login --credd`, release, the GAHP refreshing a revoked token and writing it back, no secret on disk outside the credd's directory, `revoke --credd`. File mode: the GAHP refreshing the bundle file. Skips without HTCondor. |
-| `test/e2e` (docker compose, CI) | **Stock HTCondor 25.13.2 (`htcondor/mini`)**: schedd -> gridmanager -> `tapis_gahp` -> minitapis, with condor_submit / condor_rm and the job log and history checked. minitapis runs in its own container, so all data moves through the Files API. |
-| `internal/setup` tests (Go) | `setup` against a minitapis host that needs credentials: copies a public system, creates the TMS credential, registers the app, changes nothing the second time; refuses an unsuitable system; explains the PKI_KEYS credential failure; `verify` before, after, and with the app archive deleted. |
-| `test/live` (Go, opt-in) | One real job through a mini pool and a real tenant (first run: Stampede3 `skx-dev`, 2026-12-01). Runs only with `TAPIS_LIVE_*` set; costs allocation. |
+| golang-gahp | Wire format against the real blahpd; the real gridmanager reading hostile strings; status cache, rate limiter, submit-key contract. |
+| `internal/jobspec` | Ad parsing; the wrapper runs with hostile quoting. |
+| `internal/setup` | `setup` and `verify` against a host that needs credentials, including the `PKI_KEYS` failure. |
+| `backend` vs minitapis | Submit, status, outputs, cancel, holds, restarts from notes, two tenants, bulk status request counts, a 429 pausing one tenant, repeated submits. |
+| `test/condor` | A real mini pool (golang-htcondor's harness) running the built GAHP: credd and file credentials, a factory-style GAHP with credd handles, the submit file `setup` prints on a pool with only `TAPIS_GAHP` set, `htcondor-tapis test`. |
+| `test/e2e` | Stock HTCondor (`htcondor/mini`) in Docker: arguments, directories, holds, `condor_rm`, the GAHP killed mid-job, 20 concurrent jobs. |
+| `test/live` | One real job at a real tenant (Stampede3); opt-in, costs allocation. |
 
-## Status
+## Not done
 
-| Feature | State |
-|---|---|
-| GAHP wire format, server, client (golang-gahp) | Done, tested |
-| blahp dialect: SUBMIT, STATUS, CANCEL, PING; HOLD/RESUME/REFRESH_PROXY hooks | Done (Tapis backend implements the first four) |
-| Job-ad helpers: V1/V2 args and env, remaps, lists | Done, tested |
-| Tapis REST client: tokens (file, password grant), systems, apps, files (paged listing), jobs (including search) | Done; run against TACC (tacc.tapis.io, Stampede3) |
-| Stage-in: executable, stdin, files, directories (`dir/` = contents), URLs via Tapis `fileInputs` | Done |
-| Wrapper: args, env, stdin/out/err redirection, exit code capture | Done, tested |
-| Stage-out: Out/Err, TransferOutput, remaps, directories; atomic writes; umask-respecting modes | Done |
-| `transfer_output_files` undefined -> all new top-level files (inputs and GAHP/Tapis files excluded) | Done |
-| Retries: idempotent Tapis calls (GET, DELETE, mkdir, upload, download, cancel) on connection errors, 429, 502-504; a 401 refreshes the token once | Done |
-| Error text capped at 1023 bytes on result lines, on a UTF-8 boundary (the gridmanager keeps 1023 bytes of a submit error as HoldReason) | Done (golang-gahp) |
-| Environment names that are not shell identifiers (e.g. `BASH_FUNC_module%%`) passed through `env(1)` | Done |
-| Status mapping, holds for FAILED/PAUSED/missing outputs | Done |
-| Restart safety via job notes; local completion cache | Done |
-| Remote cleanup after stage-out | Done |
-| minitapis mock + Docker image (`deploy/minitapis/Dockerfile`) | Done |
-| Backend integration tests against minitapis (`backend/integration_test.go`) | Done: lifecycle, restart from notes, holds, cancel, injected 502s, 25 concurrent jobs |
-| End-to-end with stock HTCondor 25.13.2 (`make e2e`) | Done, passing: basic job, dirs, missing-output hold, condor_rm -> Tapis CANCELLED, GAHP killed mid-job and recovered, 20 concurrent jobs |
-| GitHub Actions CI | Both repos; tapis-gahp installs HTCondor to run `test/condor` |
-| Real TACC submission | Done: a job on Stampede3 `skx-dev` (Slurm 3783070), outputs back; `test/live` repeats it |
-| `htcondor-tapis setup` (system copied from a public one with ZIP + TMS_KEYS, TMS SSH credential, runner app) and `verify` | Done, tested against minitapis (including the PKI_KEYS credential failure seen at TACC); setup's steps were first done by hand at TACC |
-| `request_cpus` | `+remote_RequestCpus` (or `RequestCpus` in CERequirements) becomes cores per node; the gridmanager does not pass request_cpus |
-| Packaging | RPM and DEB (amd64, arm64) and a minitapis image on each `v*` tag |
-| Hold/release mapping to Tapis PAUSE/resume | Not done |
-| Cleanup of remote dirs for removed (cancelled) jobs | Done |
-| Cleanup of remote dirs for held jobs that are later released (resubmitted) | Not done |
-| Large inputs staged within the submit deadline | Partial. Inputs that take longer than `TAPIS_GAHP_SUBMIT_TIMEOUT` fail the submit; asynchronous stage-in (return the id first, stage from status) would lift this. |
-| `maxMinutes` when the job sets no `batch_runtime` | Falls back to the app (60) or Tapis (10) default; consider a configurable default |
-| Per-job credentials (`+remote_TapisTokenFile`) | Done, tested (including GAHP restart) |
-| `tapiscred` + `htcondor-tapis` CLI: login (password, device), refresh, revoke; GAHP-maintained bundles | Done, tested against minitapis; login and refresh verified on tacc.tapis.io |
-| Credentials in the credd (`TAPIS_GAHP_USE_CREDD`, `htcondor-tapis --credd`) | Done, tested with a real credd (`test/condor`) |
-| Per-job tenant, credential (file or credd handle) and staging dir; GAHP with no tenant of its own (GlideinWMS factory) | Done, tested (two tenants and a restart with no local record; a factory-style pool with credd handles) |
-| Bulk status (one search per credential), per-tenant rate limits with Retry-After, idempotent submit by `JobDirectory` | Done, tested against minitapis (request counts, a 429 pausing one tenant only, golang-gahp's `blahtest.SubmitIsIdempotent`); not yet run against TACC |
-| `x509UserProxy` / `BLAH_JOB_REFRESH_PROXY` | Not applicable to Tapis; not advertised |
-| Signals: ExitBySignal from a signal-killed job | Partial. The wrapper reports the shell's 128+N as ExitCode. |
-| Streaming stdout/stderr while running | Not done |
-| Staging under `$SCRATCH` | The staging dir is relative to the system's `rootDir`; `setup` sets `rootDir` to the user's scratch, since the Files API does not evaluate `HOST_EVAL` |
-
-## Tapis behavior learned from its source
-
-The mock's author checked these against the Tapis Java source. They matter
-for a real tenant:
-
-- **A BATCH job that exits nonzero ends `FAILED`.** Its condition is
-  `SCHEDULER_TERMINATED`, not `JOB_REMOTE_OUTCOME_ERROR`. The wrapper's
-  always-exit-0 design sidesteps this.
-- **Job submit rejects unknown JSON fields** (`additionalProperties: false`).
-  The client sends only documented fields.
-- **`appArgs` reject `& > < | ;` and backquotes.** The GAHP sends one plain
-  file name and puts the job's real arguments in the wrapper.
-- **Files listing caps `limit` at 1000.** The client pages with `offset`.
-  minitapis caught this.
-- **Cancelling a terminal job returns 409.** The client treats it as success.
-- **The default `archiveSystemDir` on the exec system is the output dir**, so
-  outputs are archived in place. The GAHP sets `archiveMode = NEVER` anyway.
-
-## Possible HTCondor-side extensions (need C++)
-
-- **A `tapis` grid type.** It would allow first-class `grid_resource = tapis
-  <tenant> <system>` and per-resource config. Today the GAHP gets only the
-  batch type, so tenant and system come from config or `+remote_` attributes.
-- **Use `BLAH_JOB_STATUS_ALL`/`_SELECT` for batch jobs.** The gridmanager would
-  poll all jobs in one call, which maps onto `POST /v3/jobs/search`.
-- **Pass OAuth tokens from the credd to the GAHP.** This would give per-job
-  Tapis identity.
+- Hold and release do not map to Tapis pause and resume.
+- A held job that is released leaves its old remote directory behind.
+- Inputs that take longer than `TAPIS_GAHP_SUBMIT_TIMEOUT` to upload fail
+  the submit; stage large data on the system or pass URLs.
+- A job without `batch_runtime` gets the app's or Tapis's default run time.
+- A signal-killed job reports `ExitCode` 128+N rather than `ExitBySignal`.
+- Output is not streamed while the job runs.
+- Would need HTCondor changes: a first-class `tapis` grid type
+  (`grid_resource = tapis <tenant> <system>`); gridmanager use of a bulk
+  status command for batch jobs; passing `request_cpus` to batch GAHPs.

@@ -70,10 +70,12 @@ run again:
    `$SCRATCH/apps/` and creates `htcondor-runner-<you>`, private to you.
    App ids are unique across the tenant, hence your name in it.
 
-It then prints a complete submit file using what it made (its progress
-goes to the terminal, the file to `hello.sub`). It needs nothing from the
-access point's HTCondor configuration but `TAPIS_GAHP`, which the
-`tapis-gahp` package sets:
+It then prints a complete submit file (its progress goes to the terminal,
+the file to `hello.sub`). On this access point `tapis_gahp` finds your
+credential (`~/.tapis/credential.json`) and the system and app `setup` made
+(`~/.tapis/setup.json`) by itself, so the file names none of them. It needs
+nothing from the access point's HTCondor configuration but `TAPIS_GAHP`,
+which the `tapis-gahp` package sets:
 
 ```
 universe      = grid
@@ -85,13 +87,6 @@ output = hello.out
 error  = hello.err
 log    = hello.log
 
-# Where and as whom: the tenant, your credential, your system and app.
-+remote_TapisBaseUrl      = "https://tacc.tapis.io"
-+remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"
-+remote_TapisExecSystemId = "stampede3-<you>"
-+remote_TapisAppId        = "htcondor-runner-<you>"
-
-# The batch job.
 # The system's queues: icx, skx, skx-dev, pvc, spr.
 batch_queue   = skx
 batch_project = <charge code>
@@ -99,49 +94,59 @@ batch_project = <charge code>
 batch_runtime = 600
 # Cores per node; without it the job gets one core of a node charged in full.
 +remote_RequestCpus = 48
+
+# On this access point, tapis_gahp finds your credential and the system and
+# app setup made (in ~/.tapis) by itself. To submit from elsewhere, or to
+# use another system, name them:
+#   +remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"
+#   +remote_TapisExecSystemId = "stampede3-<you>"
+#   +remote_TapisAppId        = "htcondor-runner-<you>"
 queue
 ```
 
 - `batch_queue` is one of the system's logical queues. `skx-dev` (two hours,
-  three jobs at a time) is the quickest for a first try; change it here.
-- `batch_project` becomes `sbatch --account`. Slurm shows it in lower case
-  (`sacct -j <id> --format=Account`).
+  three jobs at a time) is the quickest for a first try.
+- `batch_project` becomes `sbatch --account`; with a single allocation it
+  can be left out. Slurm shows it in lower case.
 - `batch_runtime` (seconds) becomes the Tapis job's `maxMinutes`, rounded
   up.
 - `+remote_RequestCpus` becomes cores per node; Stampede3 charges the whole
   node regardless (48 cores on `skx`, 80 on `icx`, 112 on `spr`). HTCondor
-  does not pass `request_cpus` to the GAHP itself.
+  does not pass `request_cpus` to the GAHP, and has no first-class submit
+  command for these attributes: `+remote_X` (or `MY.remote_X`) is the way to
+  set them.
 - For your own work, replace the executable with your script (it is sent
   with the job) and add `transfer_input_files` and `transfer_output_files`.
 - Submit files allow comments only on lines of their own.
 
-## 3. Check, then submit
+## 3. Check, test, submit
 
 ```
 htcondor-tapis verify
+htcondor-tapis test --queue skx-dev --cpus 48
 condor_submit hello.sub
-condor_q
 ```
 
-`verify` checks, changing nothing, your credential, the system, Tapis's
-login to it, the app and its archive, and that the access point has
-`TAPIS_GAHP`; each failure says how to fix it. A job like this costs about
-a sixth of a node-hour. `go test ./test/live` runs one from a source tree
-against your own system, app and allocation (see
-`test/live/live_test.go`).
+- `verify` checks, changing nothing, your credential, the system, Tapis's
+  login to it, the app and its archive, and that the access point has
+  `TAPIS_GAHP`; each failure says how to fix it.
+- `test` starts `tapis_gahp` itself, submits a small job through it (as
+  HTCondor would, without HTCondor), and reports each step: queued,
+  running, completed, the node it ran on, and whether its output file came
+  back. It uses a few node-minutes; Ctrl-C removes the job.
 
 ## Optional: administrator defaults
 
-An administrator can put the tenant and credential location in the access
-point's configuration so submit files can leave out those two lines:
+An administrator can set defaults for jobs that name nothing and whose
+owners have not run `setup`, for example a site where everyone uses one
+machine:
 
 ```
-TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
-TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json
+TAPIS_GAHP_EXEC_SYSTEM = stampede3-{tapis_user}
+TAPIS_GAHP_APP_ID = htcondor-runner-{tapis_user}
 ```
 
-The system and app are yours, so keep them in the submit file on an access
-point shared with other users. See [admin.md](admin.md).
+`{tapis_user}` is each job owner's Tapis username. See [admin.md](admin.md).
 
 ## What the first job showed
 

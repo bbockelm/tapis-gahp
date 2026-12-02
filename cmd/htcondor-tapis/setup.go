@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -41,6 +40,11 @@ type jobCredential struct {
 	Submit []string
 	// Config are the HTCondor configuration lines making it the default.
 	Config []string
+	// Default is set when the GAHP finds this credential by itself: the
+	// owner's ~/.tapis/credential.json.
+	Default bool
+	// Attrs are the job attributes naming it (without "+remote_").
+	Attrs map[string]string
 }
 
 // homeRelative writes p as $ENV(HOME)/... when it is under the home
@@ -93,7 +97,7 @@ func (s *setupClient) client(ctx context.Context) (*tapis.Client, string, string
 		user = tapiscred.JWTUsername(b.AccessToken)
 	}
 	c := tapis.New(base, &tapiscred.Source{Store: st, BaseURL: base})
-	jc := &jobCredential{}
+	jc := &jobCredential{Attrs: map[string]string{}}
 	if *s.where.credd {
 		service := ""
 		if cs, ok := st.(*credd.Store); ok {
@@ -107,51 +111,21 @@ func (s *setupClient) client(ctx context.Context) (*tapis.Client, string, string
 		}
 		if *s.where.handle != "" {
 			jc.Submit = append(jc.Submit, fmt.Sprintf("+remote_TapisCreddHandle  = %q", *s.where.handle))
+			jc.Attrs["TapisCreddHandle"] = *s.where.handle
 		} else {
 			jc.Submit = append(jc.Submit, fmt.Sprintf("+remote_TapisCreddService = %q", service))
 		}
+		jc.Attrs["TapisCreddService"] = service
 		jc.Config = []string{"TAPIS_GAHP_USE_CREDD = true"}
 	} else {
 		jc.Submit = []string{fmt.Sprintf("+remote_TapisTokenFile    = %q", homeRelative(*s.where.path))}
+		jc.Default = homeRelative(*s.where.path) == "$ENV(HOME)/.tapis/credential.json"
+		if abs, err := filepath.Abs(*s.where.path); err == nil {
+			jc.Attrs["TapisTokenFile"] = abs
+		}
 		jc.Config = []string{"TAPIS_GAHP_CREDENTIAL_FILE = " + homeRelative(*s.where.path)}
 	}
 	return c, base, user, jc, nil
-}
-
-// setupRecord is what setup made, for verify to check by default.
-type setupRecord struct {
-	BaseURL    string `json:"base_url"`
-	System     string `json:"system"`
-	App        string `json:"app"`
-	AppVersion string `json:"app_version"`
-}
-
-func setupRecordPath() string {
-	return filepath.Join(filepath.Dir(defaultBundlePath()), "setup.json")
-}
-
-func saveSetupRecord(r setupRecord) error {
-	p := setupRecordPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(r, "", "  ")
-	if err != nil {
-		return err
-	}
-	return tapiscred.WriteFileAtomic(p, append(b, '\n'), 0o644)
-}
-
-func loadSetupRecord() (*setupRecord, bool) {
-	b, err := os.ReadFile(setupRecordPath())
-	if err != nil {
-		return nil, false
-	}
-	var r setupRecord
-	if json.Unmarshal(b, &r) != nil || r.System == "" {
-		return nil, false
-	}
-	return &r, true
 }
 
 func setupCmd(ctx context.Context, args []string) error {
@@ -197,7 +171,7 @@ flags:`)
 	if err != nil {
 		return err
 	}
-	if err := saveSetupRecord(setupRecord{BaseURL: base, System: res.System, App: res.App, AppVersion: res.AppVersion}); err != nil {
+	if err := setup.SaveRecord(setup.RecordPath(), setup.Record{BaseURL: base, System: res.System, App: res.App, AppVersion: res.AppVersion}); err != nil {
 		fmt.Fprintln(os.Stderr, "warning: recording the setup for verify:", err)
 	}
 	writeSubmitFile(os.Stdout, base, cred, res, *project)
@@ -206,7 +180,9 @@ flags:`)
 }
 
 // writeSubmitFile prints a complete submit file for res. It assumes nothing
-// of the HTCondor configuration but TAPIS_GAHP.
+// of the HTCondor configuration but TAPIS_GAHP: on this access point the
+// GAHP finds the owner's credential (~/.tapis/credential.json) and the system
+// and app setup recorded (~/.tapis/setup.json) by itself.
 func writeSubmitFile(w io.Writer, base string, cred *jobCredential, res *setup.Result, project string) {
 	queue := res.DefaultQueue
 	cores := 0
@@ -217,14 +193,9 @@ func writeSubmitFile(w io.Writer, base string, cred *jobCredential, res *setup.R
 			cores = q.MaxCoresPerNode
 		}
 	}
-	if project == "" {
-		project = "<your allocation's charge code>"
-	}
 	fmt.Fprintf(w, `# A job on %s through Tapis (%s), made by htcondor-tapis setup.
-# It needs nothing from the HTCondor configuration but TAPIS_GAHP, which
-# the tapis-gahp package sets. Replace the executable with your own script
-# (it is sent with the job) and add transfer_input_files and
-# transfer_output_files as usual.
+# Replace the executable with your own script (it is sent with the job) and
+# add transfer_input_files and transfer_output_files as usual.
 universe      = grid
 grid_resource = batch tapis
 
@@ -234,36 +205,35 @@ output = hello.out
 error  = hello.err
 log    = hello.log
 
-# Where and as whom: the tenant, your credential, your system and app.
-+remote_TapisBaseUrl      = %q
-`, res.System, base, base)
-	for _, l := range cred.Submit {
-		fmt.Fprintln(w, l)
-	}
-	fmt.Fprintf(w, `+remote_TapisExecSystemId = %q
-+remote_TapisAppId        = %q
-
-# The batch job.
-`, res.System, res.App)
+`, res.System, base)
 	// Submit files allow comments only on lines of their own.
 	if len(names) > 0 {
 		fmt.Fprintf(w, "# The system's queues: %s.\nbatch_queue   = %s\n", strings.Join(names, ", "), queue)
 	}
-	fmt.Fprintf(w, "batch_project = %s\n", project)
+	if project != "" {
+		fmt.Fprintf(w, "batch_project = %s\n", project)
+	} else {
+		fmt.Fprintln(w, "# Your allocation's charge code (sbatch --account); needed if you have more than one.\n# batch_project = <charge code>")
+	}
 	fmt.Fprintln(w, "# Seconds.\nbatch_runtime = 600")
 	if cores > 1 {
 		fmt.Fprintf(w, "# Cores per node; without it the job gets one core of a node charged in full.\n+remote_RequestCpus = %d\n", cores)
 	}
-	fmt.Fprintln(w, "queue")
-	fmt.Fprintf(w, `
-# Optional, for an administrator: the same values as defaults in the
-# HTCondor configuration let jobs leave out the +remote_Tapis lines above.
-#   TAPIS_GAHP_BASE_URL = %s
-`, base)
-	for _, l := range cred.Config {
-		fmt.Fprintf(w, "#   %s\n", l)
+	if !cred.Default {
+		fmt.Fprintf(w, "\n# Your credential.\n+remote_TapisBaseUrl      = %q\n", base)
+		for _, l := range cred.Submit {
+			fmt.Fprintln(w, l)
+		}
 	}
-	fmt.Fprintf(w, "#   TAPIS_GAHP_EXEC_SYSTEM = %s\n#   TAPIS_GAHP_APP_ID = %s\n", res.System, res.App)
+	fmt.Fprintf(w, `
+# On this access point, tapis_gahp finds your credential and the system and
+# app setup made (in ~/.tapis) by itself. To submit from elsewhere, or to
+# use another system, name them:
+#   +remote_TapisTokenFile    = "$ENV(HOME)/.tapis/credential.json"
+#   +remote_TapisExecSystemId = %q
+#   +remote_TapisAppId        = %q
+queue
+`, res.System, res.App)
 }
 
 func appCmd(ctx context.Context, args []string) error {
