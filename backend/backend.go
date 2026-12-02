@@ -54,7 +54,8 @@ type Config struct {
 	StateDir string
 	// Cleanup deletes the remote job directory after outputs arrive.
 	Cleanup bool
-	// MaxTransfers bounds concurrent file transfers. Default 8.
+	// MaxTransfers bounds concurrent file transfers, and concurrent
+	// stagings. Default 8.
 	MaxTransfers int
 	// Tags are added to every Tapis job.
 	Tags []string
@@ -65,6 +66,11 @@ type Config struct {
 	// default): past that the gridmanager forgets the request, and a job
 	// submitted afterwards would run untracked. Default 4 minutes.
 	SubmitTimeout time.Duration
+	// StagingTimeout bounds a job's staging (uploads and the Tapis submit),
+	// including the part that continues after Submit returned a provisional
+	// id. It starts once the staging has one of MaxTransfers staging slots.
+	// Default 6 hours.
+	StagingTimeout time.Duration
 	// FileMode is the permission given to new output files on the access
 	// point. Default 0644; tapis_gahp passes 0666 masked by its umask.
 	FileMode os.FileMode
@@ -107,8 +113,13 @@ type core struct {
 	clients map[string]*tapis.Client // by job context (tenant and credential)
 	limited map[string]*http.Client  // by tenant, when rate limited
 
+	stageSem chan struct{} // bounds concurrent stagings
+	// recMu orders resuming a staging after its record against cancelling it.
+	recMu sync.Mutex
+
 	mu       sync.Mutex
 	stageOut map[string]*stageResult // in-flight and finished stage-outs, by uuid
+	stagings map[string]*stagingRun  // stagings under way, by submit-key hash
 	versions map[string]appVersion   // resolved "latest" app versions
 
 	// ctx scopes work that outlives a request: stage-outs and cleanup.
@@ -139,6 +150,9 @@ func New(c *tapis.Client, cfg Config) *Backend {
 	if cfg.SubmitTimeout <= 0 {
 		cfg.SubmitTimeout = 4 * time.Minute
 	}
+	if cfg.StagingTimeout <= 0 {
+		cfg.StagingTimeout = 6 * time.Hour
+	}
 	if cfg.FileMode == 0 {
 		cfg.FileMode = 0o644
 	}
@@ -151,10 +165,12 @@ func New(c *tapis.Client, cfg Config) *Backend {
 		cfg:      cfg,
 		log:      log,
 		sem:      make(chan struct{}, cfg.MaxTransfers),
+		stageSem: make(chan struct{}, cfg.MaxTransfers),
 		def:      c,
 		clients:  map[string]*tapis.Client{},
 		limited:  map[string]*http.Client{},
 		stageOut: map[string]*stageResult{},
+		stagings: map[string]*stagingRun{},
 		versions: map[string]appVersion{},
 		ctx:      ctx,
 		cancel:   cancel,
@@ -337,6 +353,10 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	}
 	key, keyHash, haveKey := blah.SubmitKey(ad)
 	if haveKey {
+		// A repeated submit of a job whose inputs are still uploading.
+		if r := b.existingStaging(key, keyHash); r != nil {
+			return b.await(ctx, r)
+		}
 		id, ok, err := b.findSubmitted(ctx, key, keyHash, jc)
 		if err != nil {
 			return "", fmt.Errorf("checking for an earlier submit of this job: %w", err)
@@ -391,9 +411,75 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	if spec.StagingDir != "" {
 		stagingDir = spec.StagingDir
 	}
-	dir := path.Join(stagingDir, dirName)
-
 	spec.FindPrivateInputs()
+	if _, err := spec.Wrapper(); err != nil {
+		return "", err
+	}
+	p := &plan{spec: spec, ad: ad.String(), jc: jc, key: key, system: system,
+		appID: appID, appVersion: appVersion, dir: path.Join(stagingDir, dirName)}
+	if haveKey {
+		p.hash = keyHash
+	}
+	return b.await(ctx, b.startStaging(p, false))
+}
+
+// plan is a job's staging and Tapis submit, resolved by Submit or read
+// back from a staging record.
+type plan struct {
+	spec       *jobspec.Spec
+	ad         string // the submit ad, for the staging record
+	jc         jobContext
+	key, hash  string // submit key and its hash; hash is "" without a key
+	system     string
+	appID      string
+	appVersion string
+	dir        string
+	// resumed: an earlier GAHP started this staging, and may have
+	// submitted the Tapis job before it stopped.
+	resumed bool
+}
+
+// stageAndSubmit uploads a job's files and submits its Tapis job, within
+// a staging slot and TAPIS_GAHP_STAGING_TIMEOUT. It returns the job's uuid.
+func (b *Backend) stageAndSubmit(ctx context.Context, p *plan) (string, error) {
+	if err := acquire(ctx, b.stageSem); err != nil {
+		return "", err
+	}
+	defer func() { <-b.stageSem }()
+	tctx, cancel := context.WithTimeout(ctx, b.cfg.StagingTimeout)
+	defer cancel()
+	timedOut := func(err error) error {
+		if ctx.Err() == nil && tctx.Err() != nil {
+			return fmt.Errorf("staging inputs took longer than %v (TAPIS_GAHP_STAGING_TIMEOUT); send large inputs as URLs: %w", b.cfg.StagingTimeout, err)
+		}
+		return err
+	}
+	if p.resumed {
+		// The earlier GAHP may have submitted the job and stopped before
+		// recording it. Until that is known, the directory stays.
+		uuid, err := b.findAttempt(tctx, p)
+		if err != nil {
+			return "", timedOut(fmt.Errorf("checking for a Tapis job an earlier tapis_gahp submitted: %w", err))
+		}
+		if uuid != "" {
+			b.log.Info("resumed staging: an earlier tapis_gahp had submitted the job", "uuid", uuid)
+			return uuid, nil
+		}
+	}
+	uuid, err := b.stageAndSubmitOnce(tctx, p)
+	if err != nil && b.ctx.Err() == nil {
+		// Not at shutdown, when a restarted GAHP resumes into the same
+		// directory.
+		b.removeDir(p.system, p.dir)
+	}
+	if err != nil {
+		return "", timedOut(err)
+	}
+	return uuid, nil
+}
+
+func (b *Backend) stageAndSubmitOnce(ctx context.Context, p *plan) (string, error) {
+	spec, system, dir, key := p.spec, p.system, p.dir, p.key
 	wrapper, err := spec.Wrapper()
 	if err != nil {
 		return "", err
@@ -409,16 +495,12 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	}
 	var fileInputs []tapis.FileInput
 	if err := b.stageIn(ctx, system, dir, spec, wrapper, &fileInputs); err != nil {
-		b.removeDir(system, dir)
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("staging inputs took longer than %v; send large inputs as URLs: %w", b.cfg.SubmitTimeout, err)
-		}
 		return "", err
 	}
 
 	// The submit ad has no job id; the directory name carries the pool,
 	// schedd and cluster.proc. Keep its distinctive tail.
-	name := dirName
+	name := path.Base(dir)
 	if len(name) > 64 {
 		name = name[len(name)-64:]
 	}
@@ -456,8 +538,8 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	jobDir := "/" + strings.TrimLeft(dir, "/") // Jobs paths are relative to rootDir
 	req := &tapis.SubmitRequest{
 		Name:                   name,
-		AppID:                  appID,
-		AppVersion:             appVersion,
+		AppID:                  p.appID,
+		AppVersion:             p.appVersion,
 		Description:            "HTCondor job submitted by tapis_gahp",
 		ExecSystemID:           system,
 		ExecSystemExecDir:      jobDir,
@@ -472,20 +554,18 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 		MaxMinutes:   spec.MaxMinutes,
 		FileInputs:   fileInputs,
 		ParameterSet: ps,
-		Tags:         jobTags(keyHash, b.cfg.Tags),
+		Tags:         jobTags(p.hash, b.cfg.Tags),
 		Notes:        map[string]any{notesKey: n},
 	}
-	if ctx.Err() != nil {
-		b.removeDir(system, dir)
-		return "", fmt.Errorf("staging inputs took longer than %v; send large inputs as URLs", b.cfg.SubmitTimeout)
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	job, err := b.c.SubmitJob(ctx, req)
 	if err != nil {
-		b.removeDir(system, dir)
 		return "", fmt.Errorf("submitting Tapis job: %w", err)
 	}
 	b.log.Info("submitted", "uuid", job.UUID, "system", system, "dir", dir, "tenant", b.c.BaseURL)
-	return jobIDWith(job.UUID, jc), nil
+	return job.UUID, nil
 }
 
 func (b *Backend) removeDir(system, dir string) {
@@ -496,9 +576,11 @@ func (b *Backend) removeDir(system, dir string) {
 	}
 }
 
-func (b *Backend) acquire(ctx context.Context) error {
+func (b *Backend) acquire(ctx context.Context) error { return acquire(ctx, b.sem) }
+
+func acquire(ctx context.Context, sem chan struct{}) error {
 	select {
-	case b.sem <- struct{}{}:
+	case sem <- struct{}{}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -576,14 +658,24 @@ func (b *Backend) stageIn(ctx context.Context, system, dir string, spec *jobspec
 
 // Status implements blah.Backend.
 func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, error) {
-	uuid, jc, err := parseJobID(id)
+	ref, err := parseAnyID(id)
 	if err != nil {
 		return nil, err
 	}
+	if ref.hash != "" {
+		return b.stagingStatus(ctx, id, ref)
+	}
+	return b.statusUUID(ctx, id, ref.uuid, ref.jc)
+}
+
+// statusUUID is the status of Tapis job uuid; id is the job id the
+// gridmanager knows it by.
+func (b *Backend) statusUUID(ctx context.Context, id, uuid string, jc jobContext) (*classad.ClassAd, error) {
 	if ad := b.loadState(uuid); ad != nil {
 		return ad, nil
 	}
-	if b, err = b.forJob(uuid, jc); err != nil {
+	b, err := b.forJob(uuid, jc)
+	if err != nil {
 		return nil, err
 	}
 	job, err := b.c.GetJob(ctx, uuid)
@@ -595,15 +687,13 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 	}
 	switch job.Status {
 	case tapis.StatusFailed:
-		ad := classad.New()
-		ad.InsertAttrString("BatchJobId", uuid)
-		ad.InsertAttrString("TapisStatus", job.Status)
-		ad.InsertAttr("JobStatus", blah.StatusHeld)
 		msg := job.LastMessage
 		if msg == "" {
 			msg = job.Condition
 		}
-		ad.InsertAttrString("HoldReason", "Tapis job failed: "+flatten(msg))
+		ad := heldAd("Tapis job failed: " + flatten(msg))
+		ad.InsertAttrString("BatchJobId", uuid)
+		ad.InsertAttrString("TapisStatus", job.Status)
 		return ad, nil
 	case tapis.StatusFinished:
 		return b.finish(ctx, job)
@@ -934,11 +1024,19 @@ func (b *Backend) fetchFile(ctx context.Context, system, remote, local string) e
 // Cancel implements blah.Backend. It also removes the remote job directory,
 // once Tapis has finished with it.
 func (b *Backend) Cancel(ctx context.Context, id string) error {
-	uuid, jc, err := parseJobID(id)
+	ref, err := parseAnyID(id)
 	if err != nil {
 		return err
 	}
-	if b, err = b.forJob(uuid, jc); err != nil {
+	if ref.hash != "" {
+		return b.cancelStaging(ctx, ref)
+	}
+	return b.cancelUUID(ctx, ref.uuid, ref.jc)
+}
+
+func (b *Backend) cancelUUID(ctx context.Context, uuid string, jc jobContext) error {
+	b, err := b.forJob(uuid, jc)
+	if err != nil {
 		return err
 	}
 	job, err := b.c.GetJob(ctx, uuid)
@@ -1046,7 +1144,8 @@ func (b *Backend) saveState(uuid string, ad *classad.ClassAd) {
 	_ = os.Rename(tmp, p)
 }
 
-// PruneState removes state records older than age.
+// PruneState removes state records older than age: finished jobs and
+// staging records.
 func (b *Backend) PruneState(age time.Duration) {
 	if b.cfg.StateDir == "" {
 		return
@@ -1058,7 +1157,8 @@ func (b *Backend) PruneState(age time.Duration) {
 	for _, e := range ents {
 		// Only the GAHP's own records: the directory may be shared.
 		n := e.Name()
-		if !strings.HasSuffix(n, ".ad") && !strings.HasSuffix(n, ".ad.tmp") && !strings.HasSuffix(n, ".cred") {
+		if !strings.HasSuffix(n, ".ad") && !strings.HasSuffix(n, ".ad.tmp") && !strings.HasSuffix(n, ".cred") &&
+			!strings.HasSuffix(n, stagingSuffix) && !strings.Contains(n, stagingSuffix+".tmp-") {
 			continue
 		}
 		if info, err := e.Info(); err == nil && e.Type().IsRegular() && time.Since(info.ModTime()) > age {

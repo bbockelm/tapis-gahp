@@ -35,13 +35,25 @@ gridmanager starts, as the job owner, and drives over stdin/stdout.
    inputs become Tapis `fileInputs`. Submit with that directory as the exec,
    input and output directory, `archiveMode = NEVER`, the resources mapped
    from the ad, tags, and a `notes.htcondor` record of the system,
-   directory, `Iwd`, outputs and submit key. The whole submit has a deadline
-   (`TAPIS_GAHP_SUBMIT_TIMEOUT`, 240 s) below the gridmanager's 300 s.
-2. **The wrapper** sets the environment, runs the executable with its
+   directory, `Iwd`, outputs and submit key, and return `tapis/<uuid>`.
+2. **Background staging.** The submit has a deadline
+   (`TAPIS_GAHP_SUBMIT_TIMEOUT`, 240 s) below the gridmanager's 300 s. If
+   the uploads and the Tapis submit have not finished by then, they
+   continue detached from the request (bounded by
+   `TAPIS_GAHP_STAGING_TIMEOUT`, 6 h), and the submit returns a provisional
+   id, `tapis/staging/<submit-key hash>`. A staging record in
+   `TAPIS_GAHP_STATE_DIR` (`<hash>.staging`, 0600) holds the submit ad, the
+   job's tenant and credential reference (a path or credd handle, never a
+   token), system, app, directory and state: staging, submitted (with the
+   uuid), failed (with the reason) or cancelled. A job without a
+   `JobDirectory`, or a GAHP without a state directory, fails the submit
+   instead. At most `TAPIS_GAHP_MAX_TRANSFERS` stagings run at once; the
+   rest wait, and their deadline starts when they run.
+3. **The wrapper** sets the environment, runs the executable with its
    arguments and redirections, writes the exit code to
    `.htcondor_exit_status`, and always exits 0, so a `FAILED` Tapis job means
    "could not run" and the job's own exit code reaches HTCondor exactly.
-3. **Status.**
+4. **Status.**
 
    | Tapis | `JobStatus` |
    |---|---|
@@ -56,9 +68,17 @@ gridmanager starts, as the job owner, and drives over stdin/stdout.
    the final status ad in `TAPIS_GAHP_STATE_DIR`, and deletes the remote
    directory. This runs once per job, detached from the request; polls
    meanwhile report Running. A missing output is a hold.
-4. **Cancel** cancels the Tapis job (a terminal or unknown job counts as
-   success) and deletes its directory once it is terminal.
-5. **Ping** succeeds without a GAHP-wide credential, so configuration and
+
+   A provisional id reports by its record: staging is 1 Idle; submitted is
+   answered as the uuid (bulk cache and outputs included); failed is 5 Held
+   with the reason; cancelled is 3 Removed. With no record, a search for
+   the submit-key tag finds the job (and records it); with no job either,
+   the job is held, and releasing it submits it again.
+5. **Cancel** cancels the Tapis job (a terminal or unknown job counts as
+   success) and deletes its directory once it is terminal. For a
+   provisional id it also stops the staging, finds a job submitted as it
+   stopped, deletes the directory and marks the record cancelled.
+6. **Ping** succeeds without a GAHP-wide credential, so configuration and
    credential problems hold the job with a reason instead of leaving it
    idle.
 
@@ -99,20 +119,27 @@ route sets it and `SMPGranularity` to a pilot's `xcount`.
 ## Identity, restarts and repeated submits
 
 - **Job ids** carry what status and cancel need, since those commands carry
-  only the id: `tapis/<uuid>`, plus `?base=...&file=...` (or
-  `&credd=...&handle=...`) when the job's tenant or credential is not the
-  GAHP's default.
-- **Restarts.** Everything needed to finish a job is in the Tapis job's
-  notes, so a restarted GAHP finishes jobs an earlier one submitted. The
-  state directory only caches finished results.
+  only the id: `tapis/<uuid>` or `tapis/staging/<hash>`, plus
+  `?base=...&file=...` (or `&credd=...&handle=...`) when the job's tenant or
+  credential is not the GAHP's default.
+- **Restarts.** Everything needed to finish a submitted job is in the Tapis
+  job's notes, so a restarted GAHP finishes jobs an earlier one submitted.
+  The state directory caches finished results and holds staging records.
+  A GAHP that gets a status or submit for a record still staging, with no
+  staging of its own under way, resumes it into the same directory, first
+  searching for a job whose notes have the same key and directory (the
+  earlier GAHP may have stopped between the Tapis submit and the record
+  update).
 - **Repeated submits.** The gridmanager saves its sandbox id in the schedd
   before submitting, and the submit ad's `JobDirectory` is built from it
   (pool, schedd name, job id, submit time). The job is tagged
   `htcondor-key-<hash>` with the full key in its notes. Before staging, a
   search for a live job with that tag (`tags.contains`, which Tapis maps to
   a Postgres array overlap) finds one whose full key matches, and the submit
-  returns it. The GAHP warns at startup when `COLLECTOR_HOST` or
-  `GLOBAL_JOB_ID_WITH_TIME` make the key less than unique.
+  returns it. A staging still under way for the key is returned the same
+  way, as its provisional id. The GAHP warns at startup when
+  `COLLECTOR_HOST` or `GLOBAL_JOB_ID_WITH_TIME` make the key less than
+  unique.
 
 ## Load on the tenant
 
@@ -121,7 +148,8 @@ route sets it and `SMPGranularity` to a pilot's `xcount`.
   (golang-gahp's `BulkStatuser`): every `TAPIS_GAHP_STATUS_CACHE_TTL` (30 s)
   one `GET /v3/jobs/search?uuid.in=...` per credential, 100 ids per query,
   answers queued, running and cancelled jobs. Finished and failed jobs go to
-  the per-job path, which fetches outputs or the failure message.
+  the per-job path, which fetches outputs or the failure message, and so do
+  provisional ids not yet submitted, which are answered locally.
 - **Rate limits.** Each tenant's requests pass through golang-gahp's
   `ratelimit` transport (`TAPIS_GAHP_MAX_REQUESTS_PER_SECOND`, 5;
   `_IN_FLIGHT`, 16). A 429 or 503 with `Retry-After` holds every request to
@@ -189,7 +217,7 @@ ZIP-runtime execution, search operators, TMS credential checks).
 | golang-gahp | Wire format against the real blahpd; the real gridmanager reading hostile strings; status cache, rate limiter, submit-key contract. |
 | `internal/jobspec` | Ad parsing; the wrapper runs with hostile quoting. |
 | `internal/setup` | `setup` and `verify` against a host that needs credentials, including the `PKI_KEYS` failure. |
-| `backend` vs minitapis | Submit, status, outputs, cancel, holds, restarts from notes, two tenants, bulk status request counts, a 429 pausing one tenant, repeated submits. |
+| `backend` vs minitapis | Submit, status, outputs, cancel, holds, restarts from notes, two tenants, bulk status request counts, a 429 pausing one tenant, repeated submits; background staging (idle then complete, restarts mid-upload and mid-submit, cancel, failures, a lost record). |
 | `test/condor` | A real mini pool (golang-htcondor's harness) running the built GAHP: credd and file credentials, a factory-style GAHP with credd handles, the submit file `setup` prints on a pool with only `TAPIS_GAHP` set, `htcondor-tapis test`. |
 | `test/e2e` | Stock HTCondor (`htcondor/mini`) in Docker: arguments, directories, holds, `condor_rm`, the GAHP killed mid-job, 20 concurrent jobs. |
 | `test/glideinwms` | GlideinWMS 3.10 and HTCondor-CE from OSG 24 in Docker: a user job makes the frontend ask for a glidein, the factory submits it to the CE with a SciToken, the CE's route sends it through `tapis_gahp` to minitapis, and the glidein joins the pool and runs the job. Checks the Tapis job's nodes, cores, memory, time and queue. Opt-in (`make e2e-glideinwms`). |
@@ -199,8 +227,6 @@ ZIP-runtime execution, search operators, TMS credential checks).
 
 - Hold and release do not map to Tapis pause and resume.
 - A held job that is released leaves its old remote directory behind.
-- Inputs that take longer than `TAPIS_GAHP_SUBMIT_TIMEOUT` to upload fail
-  the submit; stage large data on the system or pass URLs.
 - A job without `batch_runtime` gets the app's or Tapis's default run time.
 - A signal-killed job reports `ExitCode` 128+N rather than `ExitBySignal`.
 - Output is not streamed while the job runs.

@@ -17,33 +17,46 @@ const searchChunk = 100
 // (and per hundred jobs) answers the gridmanager's polls for every job that
 // is queued, running or cancelled. Finished and failed jobs are left out,
 // so their status comes from Status, which fetches outputs and reads the
-// failure message. A credential whose search fails is left out too.
+// failure message. A credential whose search fails is left out too, and so
+// is a provisional id whose Tapis job is not yet submitted: Status answers
+// it from the staging record.
 func (b *Backend) StatusMany(ctx context.Context, ids []string) (map[string]*classad.ClassAd, error) {
 	out := map[string]*classad.ClassAd{}
 	type group struct {
 		c     *tapis.Client
-		idFor map[string]string // uuid -> job id
+		idFor map[string][]string // uuid -> job ids
 	}
 	groups := map[*tapis.Client]*group{}
 	for _, id := range ids {
-		uuid, jc, err := parseJobID(id)
+		ref, err := parseAnyID(id)
 		if err != nil {
 			continue
+		}
+		uuid := ref.uuid
+		if ref.hash != "" {
+			if b.activeStaging(ref.hash) != nil {
+				continue
+			}
+			rec, ok := b.loadRecord(ref.hash)
+			if !ok || rec.State != stateSubmitted {
+				continue
+			}
+			uuid = rec.UUID
 		}
 		if ad := b.loadState(uuid); ad != nil {
 			out[id] = ad
 			continue
 		}
-		v, err := b.forJob(uuid, jc)
+		v, err := b.forJob(uuid, ref.jc)
 		if err != nil {
 			continue
 		}
 		g := groups[v.c]
 		if g == nil {
-			g = &group{c: v.c, idFor: map[string]string{}}
+			g = &group{c: v.c, idFor: map[string][]string{}}
 			groups[v.c] = g
 		}
-		g.idFor[uuid] = id
+		g.idFor[uuid] = append(g.idFor[uuid], id)
 	}
 	for _, g := range groups {
 		uuids := make([]string, 0, len(g.idFor))
@@ -60,11 +73,12 @@ func (b *Backend) StatusMany(ctx context.Context, ids []string) (map[string]*cla
 				continue
 			}
 			for _, j := range found {
-				id, ok := g.idFor[j.UUID]
-				if !ok || j.Status == tapis.StatusFinished || j.Status == tapis.StatusFailed {
+				if j.Status == tapis.StatusFinished || j.Status == tapis.StatusFailed {
 					continue
 				}
-				out[id] = liveAd(j.UUID, j.Status)
+				for _, id := range g.idFor[j.UUID] {
+					out[id] = liveAd(j.UUID, j.Status)
+				}
 			}
 		}
 	}

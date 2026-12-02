@@ -177,8 +177,10 @@ point reaches several tenants, systems or allocations.
 | `+remote_TapisStagingDir` | `TAPIS_GAHP_STAGING_DIR` |
 
 A job's tenant and credential are recorded in its job id
-(`GridJobId = batch tapis tapis/<uuid>?base=...&file=...`), so status and
-removal reach the right tenant with the right credential after a restart.
+(`GridJobId = batch tapis tapis/<uuid>?base=...&file=...`, or
+`tapis/staging/<hash>?...` for a job whose inputs were still uploading when
+it was submitted), so status and removal reach the right tenant with the
+right credential after a restart.
 A credential file and a credd handle are not both allowed, and a tenant
 other than the GAHP's needs a credential of its own.
 
@@ -218,13 +220,14 @@ same name.
 | `TAPIS_GAHP_EXEC_SYSTEM` | `setup.json` | Default execution system; `{tapis_user}` is replaced |
 | `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | `setup.json`, else `htcondor-runner-{tapis_user}` | The runner app; version defaults to the latest |
 | `TAPIS_GAHP_STAGING_DIR` | `htcondor-jobs` | Job directories, relative to the system's `rootDir` |
-| `TAPIS_GAHP_STATE_DIR` | `~/.tapis_gahp` | Per-user cache of finished jobs |
+| `TAPIS_GAHP_STATE_DIR` | `~/.tapis_gahp` | Per-user cache of finished jobs, and records of uploads under way |
 | `TAPIS_GAHP_CLEANUP` | true | Delete a job's remote directory after its outputs arrive |
-| `TAPIS_GAHP_MAX_TRANSFERS` | 8 | Concurrent file transfers per GAHP |
+| `TAPIS_GAHP_MAX_TRANSFERS` | 8 | Concurrent file transfers per GAHP, and concurrent job uploads |
 | `TAPIS_GAHP_STATUS_CACHE_TTL` | 30 | Seconds a job's status is reused; one jobs search then refreshes every job polled. Negative: one query per job per poll |
 | `TAPIS_GAHP_MAX_REQUESTS_PER_SECOND` | 5 | Requests per second to each tenant (0: unlimited) |
 | `TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT` | 16 | Concurrent requests to each tenant (0: unlimited) |
-| `TAPIS_GAHP_SUBMIT_TIMEOUT` | 240 | Seconds a submit, uploads included, may take. Keep it below `GRIDMANAGER_GAHP_CALL_TIMEOUT` (300). |
+| `TAPIS_GAHP_SUBMIT_TIMEOUT` | 240 | Seconds a submit waits for its uploads; past it they continue in the background. Keep it below `GRIDMANAGER_GAHP_CALL_TIMEOUT` (300). |
+| `TAPIS_GAHP_STAGING_TIMEOUT` | 21600 | Seconds a job's uploads and Tapis submit may take before the job is held |
 | `TAPIS_GAHP_LOG` | | Log file, written as the job owner. Without one (or if it cannot be opened), warnings go to the gridmanager log. |
 | `TAPIS_GAHP_DEBUG` | false | Debug logging |
 
@@ -380,10 +383,12 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
   says so in the gridmanager log and logs there.
 - **Restarts.** A Tapis job records where its files are and what to bring
   back, so a restarted GAHP or gridmanager finishes jobs that an earlier one
-  submitted. `TAPIS_GAHP_STATE_DIR` only caches finished results; entries
-  older than 30 days are pruned.
-- **Removal.** `condor_rm` cancels the Tapis job and deletes its remote
-  directory.
+  submitted. `TAPIS_GAHP_STATE_DIR` caches finished results and records
+  uploads under way; a restarted GAHP resumes an interrupted upload when the
+  gridmanager next asks about the job. Entries older than 30 days are
+  pruned.
+- **Removal.** `condor_rm` stops the job's uploads, cancels its Tapis job
+  and deletes its remote directory.
 - **Holds.** Common hold reasons:
 
   | Reason | Cause |
@@ -393,7 +398,10 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
   | `the Tapis refresh token has expired ...` | The user must log in again |
   | `Tapis job failed: ...` | The job failed in Tapis; the rest is Tapis's last message |
   | `Output files missing on the execution system: ...` | A `transfer_output_files` entry was not produced |
-  | `staging inputs took longer than ...` | Inputs did not upload within `TAPIS_GAHP_SUBMIT_TIMEOUT` |
+  | `staging inputs failed: ...` | An upload, or the Tapis submit after it, failed in the background |
+  | `staging inputs took longer than ... (TAPIS_GAHP_STAGING_TIMEOUT)` | Inputs did not upload within `TAPIS_GAHP_STAGING_TIMEOUT` |
+  | `staging inputs took longer than ... and cannot continue in the background` | The submit ad has no `JobDirectory`, or the GAHP has no `TAPIS_GAHP_STATE_DIR` |
+  | `tapis_gahp has no record of staging this job's inputs ...` | The staging record was lost (`TAPIS_GAHP_STATE_DIR` removed or changed) and Tapis has no job for it |
   | `no Tapis execution system` / `no Tapis app` | The owner has not run `htcondor-tapis setup`; or set `TAPIS_GAHP_EXEC_SYSTEM` / `TAPIS_GAHP_APP_ID`, or the job's `+remote_` attribute |
 
 - **Load on Tapis.** The gridmanager asks about each job about once a
@@ -408,7 +416,9 @@ pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned off.
   returns it, so a crash at the wrong moment does not start a second job.
   At startup the GAHP warns if `COLLECTOR_HOST` or
   `GLOBAL_JOB_ID_WITH_TIME` make that name less than unique.
-- **Submit timeout.** Large inputs are uploaded during the submit. Inputs
-  that take longer than `TAPIS_GAHP_SUBMIT_TIMEOUT` to upload fail the
-  submit; stage large data on the execution system directly or pass it as a
-  URL in `transfer_input_files`.
+- **Large inputs.** A submit waits up to `TAPIS_GAHP_SUBMIT_TIMEOUT` for
+  its uploads. Past that it returns, the uploads continue in the
+  background, and the job stays idle until its Tapis job is submitted. At
+  most `TAPIS_GAHP_MAX_TRANSFERS` jobs upload at once; the rest wait their
+  turn. Data that is already on the execution system, or reachable by URL
+  in `transfer_input_files`, need not pass through the access point.

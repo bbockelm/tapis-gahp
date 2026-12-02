@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/bbockelm/golang-gahp/blah"
@@ -20,10 +21,10 @@ import (
 // The context is part of the job id, so status and cancel find the job's
 // tenant and credential after a restart with no local record.
 type jobContext struct {
-	BaseURL      string // tenant; "" for the GAHP's
-	TokenFile    string // absolute path of a credential bundle or access token
-	CreddService string // credential in the credd (with CreddHandle)
-	CreddHandle  string
+	BaseURL      string `json:"base,omitempty"`  // tenant; "" for the GAHP's
+	TokenFile    string `json:"file,omitempty"`  // absolute path of a credential bundle or access token
+	CreddService string `json:"credd,omitempty"` // credential in the credd (with CreddHandle)
+	CreddHandle  string `json:"handle,omitempty"`
 }
 
 func (jc jobContext) isDefault() bool { return jc == jobContext{} }
@@ -73,31 +74,66 @@ func jobIDWith(uuid string, jc jobContext) string {
 	return JobID(uuid) + "?" + jc.encode()
 }
 
-// ParseJobID extracts the Tapis uuid from a blahp job id.
+// stagingPrefix starts the provisional id of a job whose inputs were still
+// uploading when its submit returned: tapis/staging/<submit-key hash>,
+// with the same context query as a Tapis job's id.
+const stagingPrefix = "staging/"
+
+func stagingIDWith(hash string, jc jobContext) string {
+	return jobIDWith(stagingPrefix+hash, jc)
+}
+
+var hashRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ParseJobID extracts the Tapis uuid from a blahp job id. It refuses a
+// provisional id, which names no Tapis job.
 func ParseJobID(id string) (string, error) {
 	uuid, _, err := parseJobID(id)
 	return uuid, err
 }
 
 func parseJobID(id string) (string, jobContext, error) {
+	ref, err := parseAnyID(id)
+	if err == nil && ref.uuid == "" {
+		err = blah.Errorf(2, "Malformed jobId %s or out of memory", id)
+	}
+	return ref.uuid, ref.jc, err
+}
+
+// jobRef is a parsed job id: a Tapis job's uuid, or the submit-key hash of
+// a provisional id.
+type jobRef struct {
+	uuid, hash string
+	jc         jobContext
+}
+
+func parseAnyID(id string) (jobRef, error) {
 	bad := blah.Errorf(2, "Malformed jobId %s or out of memory", id)
 	lrms, rest, ok := strings.Cut(id, "/")
 	if !ok || lrms != LRMS {
-		return "", jobContext{}, bad
+		return jobRef{}, bad
 	}
-	uuid, query, _ := strings.Cut(rest, "?")
-	if !uuidRE.MatchString(uuid) {
-		return "", jobContext{}, bad
+	name, query, _ := strings.Cut(rest, "?")
+	var ref jobRef
+	if h, ok := strings.CutPrefix(name, stagingPrefix); ok {
+		if !hashRE.MatchString(h) {
+			return jobRef{}, bad
+		}
+		ref.hash = h
+	} else if uuidRE.MatchString(name) {
+		ref.uuid = name
+	} else {
+		return jobRef{}, bad
 	}
 	v, err := url.ParseQuery(query)
 	if err != nil {
-		return "", jobContext{}, bad
+		return jobRef{}, bad
 	}
-	jc := jobContext{BaseURL: v.Get("base"), TokenFile: v.Get("file"), CreddService: v.Get("credd"), CreddHandle: v.Get("handle")}
-	if err := jc.validate(); err != nil {
-		return "", jobContext{}, bad
+	ref.jc = jobContext{BaseURL: v.Get("base"), TokenFile: v.Get("file"), CreddService: v.Get("credd"), CreddHandle: v.Get("handle")}
+	if err := ref.jc.validate(); err != nil {
+		return jobRef{}, bad
 	}
-	return uuid, jc, nil
+	return ref, nil
 }
 
 // withContext returns a view of the backend for jc. Clients are cached by
