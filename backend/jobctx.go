@@ -2,6 +2,7 @@ package backend
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,34 @@ func parseJobID(id string) (string, jobContext, error) {
 	return uuid, jc, nil
 }
 
+// allowedBase checks a tenant URL a job names. With AllowedBaseURLs set,
+// it must be one of them; otherwise it must be https, or http to a
+// loopback address. The GAHP's own tenant is always allowed.
+func (b *Backend) allowedBase(base string) error {
+	if strings.TrimRight(base, "/") == strings.TrimRight(b.def.BaseURL, "/") {
+		return nil
+	}
+	if len(b.cfg.AllowedBaseURLs) > 0 {
+		for _, a := range b.cfg.AllowedBaseURLs {
+			if strings.TrimRight(a, "/") == strings.TrimRight(base, "/") {
+				return nil
+			}
+		}
+		return fmt.Errorf("TapisBaseUrl %s is not one of TAPIS_GAHP_ALLOWED_BASE_URLS", base)
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return fmt.Errorf("TapisBaseUrl %q: %w", base, err)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if h := u.Hostname(); h == "localhost" || net.ParseIP(h).IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("TapisBaseUrl %s is not https (list it in TAPIS_GAHP_ALLOWED_BASE_URLS to allow it)", base)
+}
+
 // withContext returns a view of the backend for jc. Clients are cached by
 // context, so jobs sharing a credential share its token refreshes.
 func (b *Backend) withContext(jc jobContext) (*Backend, error) {
@@ -116,6 +145,11 @@ func (b *Backend) withContext(jc jobContext) (*Backend, error) {
 		return &Backend{core: b.core, c: c}, nil
 	}
 	base := jc.BaseURL
+	if base != "" {
+		if err := b.allowedBase(base); err != nil {
+			return nil, err
+		}
+	}
 	var src tapis.TokenSource
 	switch {
 	case jc.TokenFile != "":
@@ -126,8 +160,15 @@ func (b *Backend) withContext(jc jobContext) (*Backend, error) {
 		if base == "" {
 			base = bundleBase
 		}
-		if ts, ok := s.(*tapiscred.Source); ok && base != "" {
+		if base == "" {
+			base = b.def.BaseURL
+		}
+		if ts, ok := s.(*tapiscred.Source); ok {
 			ts.BaseURL = base // refuse a bundle for another tenant
+		} else {
+			// A bare access token says nothing of its tenant but its
+			// issuer: send it only to the tenant that issued it.
+			s = &tapis.TenantBound{TokenSource: s, BaseURL: base}
 		}
 		src = s
 	case jc.CreddService != "" || jc.CreddHandle != "":

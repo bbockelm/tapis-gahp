@@ -90,6 +90,7 @@ func (s *settings) integer(name string, def int) int {
 
 var knobs = []struct{ name, help string }{
 	{"TAPIS_GAHP_BASE_URL", "Tapis tenant URL, e.g. https://tacc.tapis.io"},
+	{"TAPIS_GAHP_ALLOWED_BASE_URLS", "the only tenant URLs jobs may name (TapisBaseUrl), comma- or space-separated; without it, any https URL"},
 	{"TAPIS_GAHP_CREDENTIAL_FILE", "htcondor-tapis credential bundle; the GAHP refreshes it"},
 	{"TAPIS_GAHP_TOKEN_FILE", "file holding a Tapis JWT; re-read when it changes"},
 	{"TAPIS_GAHP_USE_CREDD", "read each user's credential from the HTCondor credd (stored there by htcondor-tapis login --credd); the GAHP refreshes it in place"},
@@ -229,6 +230,7 @@ func run() error {
 	}
 	be := backend.New(client, backend.Config{
 		ExecSystemID:        s.get("TAPIS_GAHP_EXEC_SYSTEM"),
+		AllowedBaseURLs:     strings.FieldsFunc(s.get("TAPIS_GAHP_ALLOWED_BASE_URLS"), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }),
 		AppID:               s.get("TAPIS_GAHP_APP_ID"),
 		AppVersion:          s.get("TAPIS_GAHP_APP_VERSION"),
 		StagingDir:          s.get("TAPIS_GAHP_STAGING_DIR"),

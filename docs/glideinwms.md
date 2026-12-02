@@ -122,6 +122,9 @@ From `test/glideinwms/roles/ce/90-tapis.conf`, installed as
 ```
 TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
 
+# The only tenant a routed job may name.
+TAPIS_GAHP_ALLOWED_BASE_URLS = http://minitapis:8080
+
 JOB_ROUTER_ROUTE_NAMES = Tapis
 JOB_ROUTER_ROUTE_Tapis @=jrt
   GridResource = "batch tapis"
@@ -148,7 +151,7 @@ and app):
 | Line | At TACC |
 |---|---|
 | `default_queue` | `skx` (or `skx-dev` for a first try) |
-| `remote_TapisBaseUrl` | `"https://tacc.tapis.io"` |
+| `remote_TapisBaseUrl`, `TAPIS_GAHP_ALLOWED_BASE_URLS` | `https://tacc.tapis.io` |
 | `remote_TapisExecSystemId` | `"stampede3-<TACC user>"` |
 | `remote_TapisAppId` | `"htcondor-runner-<TACC user>"` |
 | `BatchProject` | `"<charge code>"` |

@@ -64,7 +64,7 @@ func TestTokenPasswordGrantJSON(t *testing.T) {
 	json.Unmarshal(payload, &claims)
 	want := map[string]any{"sub": testUser + "@dev", "tapis/tenant_id": "dev", "tapis/username": testUser,
 		"tapis/token_type": "access", "tapis/account_type": "user", "tapis/grant_type": "password",
-		"iss": "https://dev.tapis.io/v3/tokens", "jti": at.JTI}
+		"iss": e.hs.URL + "/v3/tokens", "jti": at.JTI}
 	for k, v := range want {
 		if claims[k] != v {
 			t.Errorf("claim %s = %v, want %v", k, claims[k], v)

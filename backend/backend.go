@@ -40,6 +40,10 @@ const LRMS = "tapis"
 
 // Config configures the backend.
 type Config struct {
+	// AllowedBaseURLs, if set, are the only tenants a job may name
+	// (TapisBaseUrl) besides the GAHP's own. Without it a job may name
+	// any https tenant.
+	AllowedBaseURLs []string
 	// ExecSystemID is the default Tapis execution system.
 	ExecSystemID string
 	// AppID and AppVersion name the Tapis app that runs a job's wrapper
@@ -268,6 +272,9 @@ func (b *Backend) findSubmitted(ctx context.Context, key, hash string, jc jobCon
 		return "", false, err
 	}
 	for _, s := range found {
+		if !uuidRE.MatchString(s.UUID) {
+			continue
+		}
 		job, err := b.c.GetJob(ctx, s.UUID)
 		if err != nil {
 			return "", false, err
@@ -483,6 +490,10 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	if err != nil {
 		b.removeDir(system, dir)
 		return "", fmt.Errorf("submitting Tapis job: %w", err)
+	}
+	if !uuidRE.MatchString(job.UUID) {
+		b.removeDir(system, dir)
+		return "", fmt.Errorf("Tapis returned a malformed job id %q", job.UUID)
 	}
 	b.log.Info("submitted", "uuid", job.UUID, "system", system, "dir", dir, "tenant", b.c.BaseURL)
 	return jobIDWith(job.UUID, jc), nil
@@ -794,6 +805,12 @@ func (b *Backend) stageOutJob(ctx context.Context, job *tapis.Job) (*classad.Cla
 // newFiles lists the top-level files in the job directory that are neither
 // inputs nor files the GAHP or Tapis put there, as HTCondor does when
 // transfer_output_files is not set.
+// plainName reports whether a name from a remote listing is a plain file
+// name, safe to join to a local directory.
+func plainName(n string) bool {
+	return n != "" && n != "." && n != ".." && !strings.ContainsAny(n, "/\\\x00")
+}
+
 func (b *Backend) newFiles(ctx context.Context, n *notes) ([]jobspec.Output, error) {
 	ents, err := b.c.ListFiles(ctx, n.System, n.Dir)
 	if err != nil {
@@ -805,7 +822,7 @@ func (b *Backend) newFiles(ctx context.Context, n *notes) ([]jobspec.Output, err
 	}
 	var out []jobspec.Output
 	for _, e := range ents {
-		if e.IsDir() || skip[e.Name] || internalName(e.Name) || strings.ContainsAny(e.Name, "/\\") {
+		if e.IsDir() || skip[e.Name] || internalName(e.Name) || !plainName(e.Name) {
 			continue
 		}
 		dup := false

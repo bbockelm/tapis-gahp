@@ -258,10 +258,10 @@ func (s *Server) pyAuth(h http.HandlerFunc) http.HandlerFunc {
 
 // accessClaims builds the claims of an access token: the standard Tapis set
 // plus extra (the authenticator's "claims" argument to POST /v3/tokens).
-func (s *Server) accessClaims(username string, extra map[string]any, now time.Time, ttl time.Duration) map[string]any {
+func (s *Server) accessClaims(iss, username string, extra map[string]any, now time.Time, ttl time.Duration) map[string]any {
 	c := map[string]any{
 		"jti":                  newUUID(),
-		"iss":                  s.cfg.Issuer,
+		"iss":                  iss,
 		"sub":                  username + "@" + s.cfg.TenantID,
 		"tapis/tenant_id":      s.cfg.TenantID,
 		"tapis/token_type":     "access",
@@ -277,12 +277,45 @@ func (s *Server) accessClaims(username string, extra map[string]any, now time.Ti
 	return c
 }
 
+// issuerFor is the "iss" of tokens minted for r: the tenant's URL, as the
+// request reached it, unless Config.Issuer fixes it.
+func (s *Server) issuerFor(r *http.Request) string {
+	if s.cfg.Issuer != "" {
+		return s.cfg.Issuer
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + "/v3/tokens"
+}
+
+// SetIssuer sets the "iss" of tokens minted without a request
+// (IssueToken), normally <the server's URL>/v3/tokens.
+func (s *Server) SetIssuer(iss string) {
+	s.mu.Lock()
+	s.issuer = iss
+	s.mu.Unlock()
+}
+
+func (s *Server) defaultIssuer() string {
+	if s.cfg.Issuer != "" {
+		return s.cfg.Issuer
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.issuer != "" {
+		return s.issuer
+	}
+	return "https://" + s.cfg.TenantID + ".tapis.io/v3/tokens"
+}
+
 // mintTokens produces the authenticator's token result: an access token
 // and, if withRefresh, a refresh token carrying the access token's claims.
-func (s *Server) mintTokens(username string, extra map[string]any, accessTTL time.Duration,
+func (s *Server) mintTokens(iss, username string, extra map[string]any, accessTTL time.Duration,
 	withRefresh bool, refreshTTL time.Duration) (map[string]any, error) {
 	now := s.now()
-	ac := s.accessClaims(username, extra, now, accessTTL)
+	ac := s.accessClaims(iss, username, extra, now, accessTTL)
 	at, err := s.signJWT(ac)
 	if err != nil {
 		return nil, err
@@ -311,7 +344,7 @@ func (s *Server) mintTokens(username string, extra map[string]any, accessTTL tim
 	nested["ttl"] = seconds(accessTTL)
 	rc := map[string]any{
 		"jti":                newUUID(),
-		"iss":                s.cfg.Issuer,
+		"iss":                iss,
 		"sub":                username + "@" + s.cfg.TenantID,
 		"tapis/initial_ttl":  seconds(refreshTTL),
 		"tapis/tenant_id":    s.cfg.TenantID,
@@ -341,7 +374,7 @@ func (s *Server) IssueToken(user string) (string, error) {
 // IssueTokenTTL mints an access token with a custom lifetime; a negative
 // ttl yields an already-expired token (test helper).
 func (s *Server) IssueTokenTTL(user string, ttl time.Duration) (string, error) {
-	return s.signJWT(s.accessClaims(user,
+	return s.signJWT(s.accessClaims(s.defaultIssuer(), user,
 		map[string]any{"tapis/client_id": nil, "tapis/grant_type": "password"}, s.now(), ttl))
 }
 
@@ -946,7 +979,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, client.CallbackURL+"?code="+ac.code+"&state="+pyStr(state), http.StatusFound)
 	case "token":
 		tc := s.TenantConfig()
-		res, err := s.mintTokens(username, map[string]any{"tapis/client_id": clientID, "tapis/grant_type": "implicit"},
+		res, err := s.mintTokens(s.issuerFor(r), username, map[string]any{"tapis/client_id": clientID, "tapis/grant_type": "implicit"},
 			tc.DefaultAccessTokenTTL, false, 0)
 		if err != nil {
 			s.pyError(w, "Failed to generate access token.")
@@ -1218,7 +1251,7 @@ func (s *Server) grant(w http.ResponseWriter, r *http.Request, d grantData, oidc
 		}
 		extra["tapis/refresh_count"] = count
 	}
-	result, err := s.mintTokens(username, extra, accessTTL, withRefresh, tc.DefaultRefreshTokenTTL)
+	result, err := s.mintTokens(s.issuerFor(r), username, extra, accessTTL, withRefresh, tc.DefaultRefreshTokenTTL)
 	if err != nil {
 		s.pyError(w, "Failure to generate an access token; please try again later.")
 		return

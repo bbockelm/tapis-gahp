@@ -209,6 +209,7 @@ same name.
 | Setting | Default | Meaning |
 |---|---|---|
 | `TAPIS_GAHP_BASE_URL` | | Tenant URL |
+| `TAPIS_GAHP_ALLOWED_BASE_URLS` | | The only tenants jobs may name (`TapisBaseUrl`), besides `TAPIS_GAHP_BASE_URL`. Without it, any `https` URL (or `http` to loopback). Set it where submit files are not the GAHP user's own (a CE, a factory) |
 | `TAPIS_GAHP_USE_CREDD` | false | Read each user's credential from the credd |
 | `TAPIS_GAHP_CREDD_SERVICE` | `tapisgahp` | credd service name of the credential |
 | `TAPIS_GAHP_CREDENTIAL_FILE` | `~/.tapis/credential.json` | An `htcondor-tapis` credential file; the GAHP refreshes it |
@@ -323,10 +324,17 @@ htcondor-tapis refresh --daemon --access-token-out /path/to/token
 ```
 
 Ship the token file to the access point and have jobs name it with
-`+remote_TapisTokenFile = "/path/to/token"` (with `+remote_TapisBaseUrl`,
-since a bare token does not say which tenant it is for). The GAHP re-reads
-the file when it changes. Only short-lived access tokens reach the access
-point. Administrator default: `TAPIS_GAHP_TOKEN_FILE`.
+`+remote_TapisTokenFile = "/path/to/token"` and `+remote_TapisBaseUrl`.
+The GAHP sends the token only to the tenant whose URL its `iss` claim
+names, so a job cannot send it elsewhere. The GAHP re-reads the file when
+it changes. Only short-lived access tokens reach the access point.
+Administrator default: `TAPIS_GAHP_TOKEN_FILE`.
+
+A job may name any credential its owner can read. Where the submit ad is
+not written by the GAHP's user (a CE route, a factory entry), the
+attributes that name credentials (`TapisTokenFile`, `TapisCreddHandle`,
+`TapisCreddService`) are the operator's to set: set them in the route or
+entry, and set `TAPIS_GAHP_ALLOWED_BASE_URLS`.
 
 ## GlideinWMS factories
 

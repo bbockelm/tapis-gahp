@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -645,4 +646,63 @@ func TestJobDirectoryIsOwnerOnly(t *testing.T) {
 	if got := info.Mode().Perm(); got != 0o700 {
 		t.Errorf("job directory mode %v, want 0700", got)
 	}
+}
+
+// A bare token file is sent only to the tenant that issued it, and a job
+// may name only an allowed tenant. A job naming another tenant with the
+// GAHP's own token file (or any one-line secret) gets nothing sent.
+func TestTokenFileIsBoundToItsTenant(t *testing.T) {
+	e, other := newEnv(t), newEnv(t)
+	tok, err := e.mt.IssueToken("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokFile := filepath.Join(t.TempDir(), "tapis.token")
+	writeFile(t, tokFile, tok+"\n", 0o600)
+	notJWT := filepath.Join(t.TempDir(), "secret")
+	writeFile(t, notJWT, "some-other-secret\n", 0o600)
+
+	var seen atomic.Int64
+	spy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Tapis-Token") != "" {
+			seen.Add(1)
+		}
+		http.Error(w, "no", http.StatusUnauthorized)
+	}))
+	defer spy.Close()
+
+	newBackend := func(allowed ...string) *backend.Backend {
+		return backend.New(tapis.New(e.url, nil), backend.Config{
+			ExecSystemID: "hpc", AppID: "htcondor-runner", AppVersion: "1.0",
+			StateDir: t.TempDir(), NoDefaultCredential: true, AllowedBaseURLs: allowed,
+		})
+	}
+	c := gahp(t, newBackend())
+	iwd := t.TempDir()
+	for name, extra := range map[string]string{
+		"another tenant":      `TapisBaseUrl = "` + other.url + `"; TapisTokenFile = "` + tokFile + `"`,
+		"a spy":               `TapisBaseUrl = "` + spy.URL + `"; TapisTokenFile = "` + tokFile + `"`,
+		"not a JWT":           `TapisTokenFile = "` + notJWT + `"`,
+		"not a JWT, to a spy": `TapisBaseUrl = "` + spy.URL + `"; TapisTokenFile = "` + notJWT + `"`,
+		"plain http":          `TapisBaseUrl = "http://tapis.example.org"; TapisTokenFile = "` + tokFile + `"`,
+	} {
+		if _, err := c.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/true"; StageCmd = false; `+extra)); err == nil {
+			t.Errorf("%s: submit succeeded", name)
+		}
+	}
+	if n := seen.Load(); n != 0 {
+		t.Errorf("a token reached the spy %d times", n)
+	}
+
+	// With an allow-list, only listed tenants (and the GAHP's own) are named.
+	c = gahp(t, newBackend("https://tacc.tapis.io"))
+	if _, err := c.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/true"; StageCmd = false; TapisBaseUrl = "`+other.url+`"; TapisTokenFile = "`+tokFile+`"`)); err == nil ||
+		!strings.Contains(err.Error(), "TAPIS_GAHP_ALLOWED_BASE_URLS") {
+		t.Errorf("unlisted tenant: %v", err)
+	}
+	id, err := c.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/true"; StageCmd = false; TapisBaseUrl = "`+e.url+`"; TapisTokenFile = "`+tokFile+`"`))
+	if err != nil {
+		t.Fatalf("the GAHP's own tenant: %v", err)
+	}
+	waitStatus(t, c, id, blah.StatusCompleted)
 }
