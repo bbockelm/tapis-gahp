@@ -25,12 +25,11 @@ entry's SSH key and proxy (`factory/glideFactoryLib.py`, lines 2328–2346).
 That is the BOSCO form. The gridmanager reads anything after the batch type
 as `remote_gahp` over SSH (HTCondor's `INFNBatchJob` constructor,
 `src/condor_gridmanager/infnbatchjob.cpp`) and never starts the local
-`tapis_gahp`. Without
-a key pair and a proxy on the entry, the factory can't build the submit
-environment and doesn't submit at all.
-Getting around this would take a fake key and proxy, plus a transform on
-the factory's schedd that rewrites `GridResource`, so this guide doesn't
-do it.
+`tapis_gahp`. Without a key pair and a proxy on the entry, the factory
+can't build the submit environment and doesn't submit at all. Getting
+around this would take a fake key and proxy, plus a transform on the
+factory's schedd that rewrites `GridResource`, so this guide doesn't do
+it.
 
 An HTCondor-CE avoids the problem. It is the same arrangement as an OSG
 Hosted CE:
