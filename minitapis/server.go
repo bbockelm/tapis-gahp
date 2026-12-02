@@ -102,6 +102,11 @@ type Config struct {
 	// HTML error page rather than the JSON envelope.
 	RevokedTokenHTML bool
 
+	// RequireCredentials makes Files operations on a system fail with
+	// SSH_POOL_MISSING_CREDENTIALS until the user has a credential for it
+	// (POST /v3/systems/credential/{id}/user/{user}), as on a real host.
+	RequireCredentials bool
+
 	// Version is reported in response envelopes (default DefaultVersion).
 	Version string
 
@@ -137,6 +142,7 @@ type Server struct {
 	nextJobID int
 	faults    []*faultState
 	revoked   map[string]bool
+	creds     map[string]bool // systemID + "/" + user
 	closed    bool
 
 	// OAuth2 state (oauth.go).
@@ -231,6 +237,7 @@ func New(cfg Config) (*Server, error) {
 		apps:    map[string][]*App{},
 		jobs:    map[string]*jobState{},
 		revoked: map[string]bool{},
+		creds:   map[string]bool{},
 		tenant: TenantConfig{
 			AllowableGrantTypes:    append([]string(nil), cfg.AllowableGrantTypes...),
 			DefaultAccessTokenTTL:  cfg.TokenTTL,
@@ -370,6 +377,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /v3/systems", s.auth(s.handleCreateSystem))
 	m.HandleFunc("GET /v3/systems", s.auth(s.handleListSystems))
 	m.HandleFunc("GET /v3/systems/{id}", s.auth(s.handleGetSystem))
+	m.HandleFunc("POST /v3/systems/credential/{id}/user/{user}", s.auth(s.handleCreateCredential))
 
 	// Apps.
 	m.HandleFunc("POST /v3/apps", s.auth(s.handleCreateApp))

@@ -2,7 +2,7 @@ module github.com/bbockelm/tapis-gahp
 
 go 1.26.0
 
-require github.com/bbockelm/golang-gahp v0.0.0-20261202021115-4db7169566a4
+require github.com/bbockelm/golang-gahp v0.1.0
 
 require (
 	github.com/PelicanPlatform/classad v0.46.1

@@ -10,7 +10,7 @@ TAPIS_GAHP = /usr/libexec/condor/tapis_gahp
 TAPIS_GAHP_BASE_URL = https://tacc.tapis.io
 TAPIS_GAHP_EXEC_SYSTEM = <your exec system>
 TAPIS_GAHP_APP_ID = htcondor-runner
-TAPIS_GAHP_USE_CREDD = true      # each user runs `tapis-token login --credd` once
+TAPIS_GAHP_USE_CREDD = true      # each user runs `tapis-gahp login --credd` once
 ```
 
 ```
@@ -26,21 +26,27 @@ log = job.log
 queue
 ```
 
-The Tapis side needs one app, `htcondor-runner` (ZIP runtime). Register it
-with `deploy/app/register.py` after `make app`.
+The Tapis side needs an execution system that runs plain jobs, your SSH
+credential on it, and the runner app. `tapis-gahp setup` makes all three:
+
+```
+tapis-gahp login                                  # approve in a browser
+tapis-gahp setup --from stampede3-tapis --root $SCRATCH
+```
 
 - [docs/admin.md](docs/admin.md): installing and configuring it, and the
   credential modes (credd, file, delegated access tokens).
 - [docs/tacc.md](docs/tacc.md): setting up against TACC.
 - [DESIGN.md](DESIGN.md): how it works, and what is done and not done.
 
-`tapis-token` creates and refreshes users' Tapis credentials. It never asks
-for a password: logins go through the tenant's own web pages.
+`tapis-gahp` creates and refreshes users' Tapis credentials and prepares the
+tenant. It never asks for a password: logins go through the tenant's own
+web pages.
 
 ## Development
 
 ```
-make build     # bin/tapis_gahp, bin/tapis-token, bin/minitapis
+make build     # bin/tapis_gahp, bin/tapis-gahp, bin/minitapis
 make race      # all tests with the race detector
 make e2e       # stock HTCondor in docker -> tapis_gahp -> minitapis
 ```

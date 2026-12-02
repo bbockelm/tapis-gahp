@@ -1,15 +1,15 @@
 // Package testenv starts a minitapis tenant for tests: user alice
 // (password "secret"), a Slurm exec system "hpc", and the htcondor-runner
-// app (version 1.0) built from deploy/app.
+// app (version 1.0) from internal/runnerapp.
 package testenv
 
 import (
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
+	"github.com/bbockelm/tapis-gahp/internal/runnerapp"
 	"github.com/bbockelm/tapis-gahp/minitapis"
 )
 
@@ -49,20 +49,12 @@ func New(t testing.TB, cfg minitapis.Config) *Tenant {
 		"batchLogicalQueues":[{"name":"normal","hpcQueueName":"normal"}],"batchDefaultLogicalQueue":"normal"}`)); err != nil {
 		t.Fatal(err)
 	}
-	// The real app entry point from deploy/app.
-	script, err := os.ReadFile(filepath.Join(ModuleRoot(), "deploy", "app", "tapisjob_app.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	zip, err := minitapis.BuildZip(map[string]string{"tapisjob_app.sh": string(script)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := mt.PutFile("hpc", "apps/runner.zip", zip, 0o644); err != nil {
+	// The real app archive, as tapis-gahp setup registers it.
+	if err := mt.PutFile("hpc", "apps/runner.tgz", runnerapp.Archive(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := mt.CreateAppJSON("alice", []byte(`{"id":"htcondor-runner","version":"1.0","runtime":"ZIP",
-		"jobType":"BATCH","containerImage":"tapis://hpc/apps/runner.zip","jobAttributes":{"execSystemId":"hpc"}}`)); err != nil {
+		"jobType":"BATCH","containerImage":"tapis://hpc/apps/runner.tgz","jobAttributes":{"execSystemId":"hpc"}}`)); err != nil {
 		t.Fatal(err)
 	}
 	return &Tenant{Server: mt, URL: ts.URL}

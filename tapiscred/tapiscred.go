@@ -6,7 +6,7 @@
 // tapiscred/credd. A Source hands out access tokens from a store and
 // refreshes the bundle when the access token nears expiry. A FileStore
 // serializes refreshes across processes with a lock file, so the
-// tapis-token tool and any number of GAHPs can share one bundle.
+// tapis-gahp tool and any number of GAHPs can share one bundle.
 package tapiscred
 
 import (
@@ -201,7 +201,7 @@ var ErrNoCredential = errors.New("no Tapis credential")
 
 // ErrRefreshExpired means the refresh token can no longer be used; the user
 // must log in again.
-var ErrRefreshExpired = errors.New("the Tapis refresh token has expired; run `tapis-token login` again")
+var ErrRefreshExpired = errors.New("the Tapis refresh token has expired; run `tapis-gahp login` again")
 
 // Refresh exchanges the refresh token for new tokens.
 func (b *Bundle) Refresh(ctx context.Context, c *tapis.Client) error {
@@ -231,7 +231,7 @@ func PasswordLogin(ctx context.Context, baseURL, username, password, clientID, c
 		}
 		authed := tapis.New(baseURL, tapis.StaticToken(first.AccessToken.AccessToken))
 		cl, err := authed.CreateClient(ctx, tapis.OAuthClient{
-			DisplayName: "tapis-token", Description: "Created by tapis-token for HTCondor",
+			DisplayName: "tapis-gahp", Description: "Created by tapis-gahp for HTCondor",
 		})
 		if err != nil {
 			return nil, fmt.Errorf("creating a Tapis OAuth client: %w", err)
@@ -256,7 +256,7 @@ func PasswordLogin(ctx context.Context, baseURL, username, password, clientID, c
 // later to refresh, so it is stored in the bundle.
 func DeviceLogin(ctx context.Context, baseURL, clientID, clientKey string, notify func(*tapis.DeviceCodeResponse), interval time.Duration) (*Bundle, error) {
 	if clientID == "" || clientKey == "" {
-		return nil, errors.New("device login needs an OAuth client id and key (create one with `tapis-token create-client`)")
+		return nil, errors.New("device login needs an OAuth client id and key (create one with `tapis-gahp create-client`)")
 	}
 	c := tapis.New(baseURL, nil)
 	dc, err := c.StartDeviceCode(ctx, clientID)

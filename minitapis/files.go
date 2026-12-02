@@ -260,6 +260,11 @@ func (s *Server) filesSystem(w http.ResponseWriter, r *http.Request) (*System, b
 			s.cfg.TenantID, userFrom(r), id))
 		return nil, false
 	}
+	if s.cfg.RequireCredentials && !s.hasCredential(sys.ID, userFrom(r)) {
+		s.writeError(w, http.StatusUnauthorized, fmt.Sprintf("SSH_POOL_MISSING_CREDENTIALS Missing credentials Tenant: %s, Host: %s, Port: 22, EffectiveUserId: %s, AuthnMethod: %s",
+			s.cfg.TenantID, sys.Host, userFrom(r), sys.DefaultAuthnMethod))
+		return nil, false
+	}
 	return sys, true
 }
 

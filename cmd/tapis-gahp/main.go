@@ -1,20 +1,20 @@
-// Command tapis-token creates and maintains a refreshable Tapis credential
-// and keeps an access token fresh at a known path.
+// Command tapis-gahp is the user's tool for tapis_gahp: it keeps a
+// refreshable Tapis credential, and prepares a tenant for tapis_gahp.
 //
-//	tapis-token create-client --base-url URL     # once: paste a token from URL/v3/oauth2/webapp
-//	tapis-token login                            # device flow with the saved client
-//	tapis-token login --username U --password-file F   # service accounts / CI only
-//	tapis-token refresh --access-token-out /path/token [--daemon]
-//	tapis-token show
-//	tapis-token revoke
+//	tapis-gahp create-client --base-url URL   # once: paste a token from URL/v3/oauth2/webapp
+//	tapis-gahp login                          # device flow with the saved client
+//	tapis-gahp login --credd [--credd-handle H]  # keep the credential in the HTCondor credd
+//	tapis-gahp setup --from stampede3-tapis --root $SCRATCH   # system, SSH credential, app
+//	tapis-gahp app register --system ID       # just the runner app
+//	tapis-gahp refresh --access-token-out /path/token [--daemon]
+//	tapis-gahp show
+//	tapis-gahp revoke
 //
 // The credential bundle (client, refresh token, access token) defaults to
-// ~/.tapis/credential.json, mode 0600. tapis_gahp can use the bundle
-// directly (TAPIS_GAHP_CREDENTIAL_FILE, or +remote_TapisTokenFile), or the
-// access-token file this tool writes (TAPIS_GAHP_TOKEN_FILE).
-//
-// With --credd, login, refresh, show and revoke keep the bundle in the
-// HTCondor credd instead of a file, for tapis_gahp's TAPIS_GAHP_USE_CREDD.
+// ~/.tapis/credential.json, mode 0600. tapis_gahp (the GAHP itself, in
+// /usr/libexec/condor) uses the bundle (TAPIS_GAHP_CREDENTIAL_FILE, or
+// +remote_TapisTokenFile), the credd copy (TAPIS_GAHP_USE_CREDD), or the
+// access-token file refresh writes (TAPIS_GAHP_TOKEN_FILE).
 package main
 
 import (
@@ -42,7 +42,7 @@ import (
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: tapis-token <command> [flags]
+	fmt.Fprintln(os.Stderr, `usage: tapis-gahp <command> [flags]
 
 commands:
   create-client  create an OAuth client, using an access token from the
@@ -50,11 +50,14 @@ commands:
   login          obtain a refreshable credential: device flow (approve in a
                  browser), or the password grant with --password-file;
                  --credd stores it in the HTCondor credd instead of a file
+  setup          prepare the tenant: an execution system for plain jobs,
+                 your SSH credential on it, and the runner app
+  app register   register the runner app on a system
   refresh        refresh the credential and write the access token
   show           show the credential's identity and expiry (no secrets)
   revoke         revoke the credential's tokens and delete it
 
-Run "tapis-token <command> -h" for flags.`)
+Run "tapis-gahp <command> -h" for flags.`)
 }
 
 func main() {
@@ -78,6 +81,10 @@ func main() {
 		err = show(ctx, os.Args[2:])
 	case "revoke":
 		err = revoke(ctx, os.Args[2:])
+	case "setup":
+		err = setupCmd(ctx, os.Args[2:])
+	case "app":
+		err = appCmd(ctx, os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -86,7 +93,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tapis-token:", err)
+		fmt.Fprintln(os.Stderr, "tapis-gahp:", err)
 		os.Exit(1)
 	}
 }
@@ -185,7 +192,7 @@ func createClient(ctx context.Context, args []string) error {
 		return errors.New("no access token given")
 	}
 	cl, err := tapis.New(*base, tapis.StaticToken(tok)).CreateClient(ctx, tapis.OAuthClient{
-		DisplayName: "tapis-token", Description: "Created by tapis-token for HTCondor",
+		DisplayName: "tapis-gahp", Description: "Created by tapis-gahp for HTCondor",
 	})
 	if err != nil {
 		return err
@@ -311,7 +318,7 @@ func refresh(ctx context.Context, args []string) error {
 	}
 	for {
 		if err := once(); err != nil {
-			fmt.Fprintln(os.Stderr, "tapis-token:", time.Now().Format(time.RFC3339), err)
+			fmt.Fprintln(os.Stderr, "tapis-gahp:", time.Now().Format(time.RFC3339), err)
 			if errors.Is(err, tapiscred.ErrRefreshExpired) {
 				return err
 			}

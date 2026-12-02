@@ -8,7 +8,7 @@ app and allocation (see `test/live/live_test.go`).
 ## 1. Credential
 
 Your TACC password goes only into TACC's own pages, never into
-`tapis-token`.
+`tapis-gahp`.
 
 1. **Get a token in the browser.** Open
    <https://tacc.tapis.io/v3/oauth2/webapp> (the Tapis Token Web App), log in
@@ -18,10 +18,10 @@ Your TACC password goes only into TACC's own pages, never into
    are saved to `~/.tapis/client.json`, mode 0600:
 
    ```
-   bin/tapis-token create-client --base-url https://tacc.tapis.io   # paste the token; input is hidden
+   bin/tapis-gahp create-client --base-url https://tacc.tapis.io   # paste the token; input is hidden
    ```
 
-   Or skip `tapis-token` for this step:
+   Or skip `tapis-gahp` for this step:
 
    ```
    curl -H "X-Tapis-Token: $TOKEN" -H 'Content-Type: application/json' \
@@ -34,84 +34,50 @@ Your TACC password goes only into TACC's own pages, never into
    mode 0600:
 
    ```
-   bin/tapis-token login
-   bin/tapis-token show
-   bin/tapis-token refresh --force && bin/tapis-token show   # proves the refresh path
+   bin/tapis-gahp login
+   bin/tapis-gahp show
+   bin/tapis-gahp refresh --force && bin/tapis-gahp show   # proves the refresh path
    ```
 
-   On an access point that runs a credd, `bin/tapis-token login --credd`
+   On an access point that runs a credd, `bin/tapis-gahp login --credd`
    keeps the credential there instead (see [admin.md](admin.md)).
 
-4. **An access token file** for the `curl` and `register.py` steps below:
+4. **An access token file**, if you want to call the Tapis API with `curl`:
 
    ```
-   bin/tapis-token refresh --access-token-out ~/.tapis/token
+   bin/tapis-gahp refresh --access-token-out ~/.tapis/token
    ```
 
-## 2. Execution system
+## 2–4. Execution system, SSH credential, runner app
 
-TACC's public systems (`stampede3-tapis`, `frontera-tapis`, `vista-tapis`)
-run only container jobs (`jobRuntimes: SINGULARITY`). The runner app is a
-plain `ZIP` app, so create your own system for the same host. Steps 2–4
-were run against Stampede3 on 2026-12-01; they create records under your
-account only and spend no allocation.
-
-Copy TACC's definition and change three things: a `ZIP` runtime, no
-scheduler profile, and `TMS_KEYS` login (Tapis then gets an SSH key from
-TACC's key service, with no password):
-
-```json
-{
-  "id": "stampede3-<you>",
-  "systemType": "LINUX",
-  "host": "stampede3.tacc.utexas.edu",
-  "port": 22,
-  "defaultAuthnMethod": "TMS_KEYS",
-  "effectiveUserId": "${apiUserId}",
-  "rootDir": "<your $SCRATCH>",
-  "canExec": true,
-  "canRunBatch": true,
-  "jobRuntimes": [{"runtimeType": "ZIP"}],
-  "jobWorkingDir": "HOST_EVAL($SCRATCH)/tapis/${JobUUID}",
-  "batchScheduler": "SLURM",
-  "batchDefaultLogicalQueue": "skx-dev",
-  "batchLogicalQueues": "<copy from GET /v3/systems/stampede3-tapis>"
-}
-```
+Log in to the machine once over SSH (MFA) so your account exists, then:
 
 ```
-T=$(cat ~/.tapis/token)
-curl -H "X-Tapis-Token: $T" -H 'Content-Type: application/json' --data @system.json \
-  'https://tacc.tapis.io/v3/systems?skipCredentialCheck=true'
-curl -X POST -H "X-Tapis-Token: $T" -H 'Content-Type: application/json' -d '{}' \
-  'https://tacc.tapis.io/v3/systems/credential/stampede3-<you>/user/<you>?createTmsKeys=true'
-curl -H "X-Tapis-Token: $T" 'https://tacc.tapis.io/v3/files/ops/stampede3-<you>/?limit=5'   # proves the login
+bin/tapis-gahp setup --from stampede3-tapis --root $SCRATCH
 ```
 
-`createTmsKeys` needs `defaultAuthnMethod: TMS_KEYS`: Tapis verifies the new
-credential with the system's default method, and with `PKI_KEYS` it finds
-no key and discards the TMS one. It also needs `effectiveUserId:
-${apiUserId}` and no login-user mapping. Your account on the machine must
-exist (log in once over SSH).
+It prints the HTCondor settings for step 5. What it does, each step left
+alone if already done:
 
-## 3. Staging directory
+1. **System.** TACC's public systems (`stampede3-tapis`, `frontera-tapis`,
+   `vista-tapis`) run only container jobs (`jobRuntimes: SINGULARITY`), and
+   the runner app is a plain `ZIP` app. So it creates `stampede3-<you>`, a
+   copy of the public one (host, port, scheduler, queues) with a `ZIP`
+   runtime, no scheduler profile, `rootDir` = your scratch, and
+   `defaultAuthnMethod: TMS_KEYS`.
+2. **SSH credential.** If Tapis cannot list the root directory, it asks
+   TACC's key service for your keys
+   (`POST /v3/systems/credential/<system>/user/<you>?createTmsKeys=true`).
+   Tapis verifies new keys with the system's default method, so the
+   system must use `TMS_KEYS` (with `PKI_KEYS` the check finds no key and
+   the TMS keys are discarded); it also needs `effectiveUserId:
+   ${apiUserId}`.
+3. **App.** It uploads the runner app (built into `tapis-gahp`) to
+   `apps/` under your scratch and creates `htcondor-runner-<you>` (app ids
+   are unique across the tenant), private to you.
 
-`TAPIS_GAHP_STAGING_DIR` is a Files path relative to the system's `rootDir`.
-With `rootDir` set to your `$SCRATCH`, the default `htcondor-jobs` means
-`$SCRATCH/htcondor-jobs`.
-
-## 4. The runner app
-
-App ids are unique across the tenant; include your name:
-
-```
-make app
-deploy/app/register.py --base-url https://tacc.tapis.io --token-file ~/.tapis/token \
-  --exec-system stampede3-<you> --app-id htcondor-runner-<you> --app-archive bin/htcondor-runner-1.0.tgz
-```
-
-This uploads the archive to `$SCRATCH/apps/` and creates the app (ZIP
-runtime, BATCH), private to you.
+The staging directory (`TAPIS_GAHP_STAGING_DIR`, a Files path relative to
+the system's `rootDir`) is then `htcondor-jobs`: `$SCRATCH/htcondor-jobs`.
 
 ## 5. HTCondor
 

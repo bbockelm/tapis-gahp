@@ -1,0 +1,94 @@
+package setup_test
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/bbockelm/tapis-gahp/internal/runnerapp"
+	"github.com/bbockelm/tapis-gahp/internal/setup"
+	"github.com/bbockelm/tapis-gahp/internal/testenv"
+	"github.com/bbockelm/tapis-gahp/minitapis"
+	"github.com/bbockelm/tapis-gahp/tapis"
+)
+
+// A host where Tapis needs an SSH credential, with a public record that
+// runs only containers (as TACC's stampede3-tapis).
+func tenant(t *testing.T) (*testenv.Tenant, *tapis.Client) {
+	t.Helper()
+	tn := testenv.New(t, minitapis.Config{RequireCredentials: true})
+	if err := tn.CreateSystemJSON("admin", []byte(`{"id":"bighpc-tapis","systemType":"LINUX","host":"bighpc.example.org",
+		"defaultAuthnMethod":"PKI_KEYS","rootDir":"/","canExec":true,"jobWorkingDir":"HOST_EVAL($SCRATCH)/tapis/${JobUUID}",
+		"jobRuntimes":[{"runtimeType":"SINGULARITY"}],"canRunBatch":true,"batchScheduler":"SLURM",
+		"batchSchedulerProfile":"tacc-apptainer",
+		"batchLogicalQueues":[{"name":"skx","hpcQueueName":"skx"},{"name":"skx-dev","hpcQueueName":"skx-dev"}],
+		"batchDefaultLogicalQueue":"skx"}`)); err != nil {
+		t.Fatal(err)
+	}
+	c := tapis.New(tn.URL, nil)
+	c.Tokens = &tapis.PasswordTokenSource{Client: tapis.New(tn.URL, nil), Username: "alice", Password: "secret"}
+	return tn, c
+}
+
+func TestSetupFromAPublicSystem(t *testing.T) {
+	tn, c := tenant(t)
+	var log bytes.Buffer
+	o := setup.Options{User: "alice", From: "bighpc-tapis", RootDir: "/scratch/0001/alice", Queue: "skx-dev", Log: &log}
+	res, err := setup.Run(context.Background(), c, o)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if res.System != "bighpc-alice" || res.App != "htcondor-runner-alice" || res.AppVersion != runnerapp.Version {
+		t.Fatalf("result %+v", res)
+	}
+	for _, want := range []string{"created system bighpc-alice", "created an SSH credential", "Tapis can reach", "registered app htcondor-runner-alice"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, log.String())
+		}
+	}
+	var sys map[string]any
+	if err := c.Call(context.Background(), http.MethodGet, "/v3/systems/bighpc-alice", nil, &sys); err != nil {
+		t.Fatal(err)
+	}
+	queues, _ := sys["batchLogicalQueues"].([]any)
+	if sys["host"] != "bighpc.example.org" || sys["defaultAuthnMethod"] != "TMS_KEYS" || sys["rootDir"] != "/scratch/0001/alice" ||
+		sys["batchDefaultLogicalQueue"] != "skx-dev" || len(queues) != 2 || (sys["batchSchedulerProfile"] != nil && sys["batchSchedulerProfile"] != "") {
+		t.Fatalf("system %v", sys)
+	}
+	// Running it again changes nothing.
+	log.Reset()
+	if _, err := setup.Run(context.Background(), c, o); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log.String(), "created") || strings.Contains(log.String(), "registered") {
+		t.Fatalf("a second run changed something:\n%s", log.String())
+	}
+	_ = tn
+}
+
+// An existing system that cannot run plain jobs is reported, not changed.
+func TestSetupRefusesAnUnsuitableSystem(t *testing.T) {
+	_, c := tenant(t)
+	_, err := setup.Run(context.Background(), c, setup.Options{User: "alice", System: "bighpc-tapis", RootDir: "/"})
+	if err == nil || !strings.Contains(err.Error(), "no ZIP job runtime") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// TMS keys need a TMS_KEYS system: on a PKI_KEYS one Tapis verifies the new
+// keys with PKI and finds none (what happened on Stampede3).
+func TestSetupExplainsAFailedCredential(t *testing.T) {
+	tn, c := tenant(t)
+	if err := tn.CreateSystemJSON("alice", []byte(`{"id":"pki-alice","systemType":"LINUX","host":"bighpc.example.org",
+		"defaultAuthnMethod":"PKI_KEYS","rootDir":"/scratch/0001/alice","canExec":true,"jobWorkingDir":"w",
+		"jobRuntimes":[{"runtimeType":"ZIP"}],"canRunBatch":true,"batchScheduler":"SLURM",
+		"batchLogicalQueues":[{"name":"skx","hpcQueueName":"skx"}],"batchDefaultLogicalQueue":"skx"}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := setup.Run(context.Background(), c, setup.Options{User: "alice", System: "pki-alice", RootDir: "/scratch/0001/alice"})
+	if err == nil || !strings.Contains(err.Error(), "defaultAuthnMethod must be TMS_KEYS") || !strings.Contains(err.Error(), "SYSAPI_CRED_VALID_FAIL") {
+		t.Fatalf("got %v", err)
+	}
+}

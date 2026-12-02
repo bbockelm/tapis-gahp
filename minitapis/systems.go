@@ -455,3 +455,45 @@ func hasParentTraversal(p string) bool {
 	}
 	return false
 }
+
+func (s *Server) hasCredential(systemID, user string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.creds[systemID+"/"+user]
+}
+
+// handleCreateCredential is CredentialResource.createUserCredential for
+// createTmsKeys=true (CredUtils.createCredentialForUser): the system must
+// be LINUX with a dynamic effectiveUserId, and the new keys are verified
+// with the system's defaultAuthnMethod, so a PKI_KEYS system fails the
+// check and keeps no credential.
+func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) {
+	user := userFrom(r)
+	id, target := r.PathValue("id"), r.PathValue("user")
+	sys, ok := s.lookupSystem(id)
+	if !ok {
+		s.writeMapped(w, http.StatusNotFound, fmt.Sprintf("SYSAPI_NOT_FOUND Record not found. %s System: %s", s.authMsg(user), id))
+		return
+	}
+	if target != user {
+		s.writeError(w, http.StatusForbidden, fmt.Sprintf("SYSAPI_UNAUTH Not authorized. %s System: %s User: %s", s.authMsg(user), id, target))
+		return
+	}
+	if r.URL.Query().Get("createTmsKeys") != "true" {
+		s.writeError(w, http.StatusBadRequest, "MINITAPIS_UNSUPPORTED only createTmsKeys=true credentials are supported")
+		return
+	}
+	if sys.SystemType != "LINUX" || sys.EffectiveUserID != "${apiUserId}" {
+		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("SYSLIB_CRED_TMS_INVALID TMS keys need a LINUX system with a dynamic effectiveUserId. %s System: %s", s.authMsg(user), id))
+		return
+	}
+	if sys.DefaultAuthnMethod != "TMS_KEYS" {
+		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("SYSAPI_CRED_VALID_FAIL Credential validation failed. %s System: %s User: %s AuthnMethod: %s Message: SYSLIB_CRED_NOT_FOUND Credential not found for operation.",
+			s.authMsg(user), id, target, sys.DefaultAuthnMethod))
+		return
+	}
+	s.mu.Lock()
+	s.creds[id+"/"+target] = true
+	s.mu.Unlock()
+	s.writeSuccess(w, http.StatusOK, fmt.Sprintf("SYSAPI_CRED_UPDATED Credential updated. %s System: %s User: %s", s.authMsg(user), id, target), nil)
+}

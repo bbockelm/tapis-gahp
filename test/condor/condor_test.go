@@ -29,17 +29,17 @@ type pool struct {
 	t        *testing.T
 	h        *htcondor.CondorTestHarness
 	tenant   *testenv.Tenant
-	bin      string // built tapis_gahp and tapis-token
+	bin      string // built tapis_gahp and tapis-gahp
 	oauthDir string // SEC_CREDENTIAL_DIRECTORY_OAUTH
 	stateDir string // TAPIS_GAHP_STATE_DIR
-	home     string // HOME and ~/.tapis for tapis-token
+	home     string // HOME and ~/.tapis for tapis-gahp
 }
 
 // build compiles the module's commands into a temporary directory.
 func build(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.Command("go", "build", "-o", dir, "./cmd/tapis_gahp", "./cmd/tapis-token")
+	cmd := exec.Command("go", "build", "-o", dir, "./cmd/tapis_gahp", "./cmd/tapis-gahp")
 	cmd.Dir = testenv.ModuleRoot()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
@@ -219,7 +219,7 @@ func grepTree(root, secret string) []string {
 
 // TestCreddCredential is the credd-only flow: a job submitted before the
 // user stores a credential is held with instructions; the user runs
-// `tapis-token login --credd`, releases the job, and it runs, with the GAHP
+// `tapis-gahp login --credd`, releases the job, and it runs, with the GAHP
 // refreshing the credential (its access token was revoked) and writing it
 // back to the credd. No credential ever lands on disk as the user.
 func TestCreddCredential(t *testing.T) {
@@ -248,14 +248,14 @@ queue
 	// 1. No credential yet: the job is held, and the reason says what to do.
 	cluster := p.submit(iwd, "job.sub")
 	held := p.waitEvent(logPath, "012", 0, 2*time.Minute)
-	if !strings.Contains(held, "no Tapis credential in the credd (service tapisgahp); store one with `tapis-token login --credd`") {
+	if !strings.Contains(held, "no Tapis credential in the credd (service tapisgahp); store one with `tapis-gahp login --credd`") {
 		t.Fatalf("hold reason does not say how to store a credential:\n%s", held)
 	}
 
 	// 2. The user stores a credential in the credd (the password grant
 	// from a file, as in CI; people use the device flow).
 	writeFile(t, filepath.Join(p.home, "pw"), "secret\n", 0o600)
-	p.run(iwd, filepath.Join(p.bin, "tapis-token"), "login", "--credd",
+	p.run(iwd, filepath.Join(p.bin, "tapis-gahp"), "login", "--credd",
 		"--base-url", p.tenant.URL, "--username", "alice", "--password-file", filepath.Join(p.home, "pw"))
 	if _, err := os.Stat(filepath.Join(p.home, ".tapis", "credential.json")); !os.IsNotExist(err) {
 		t.Fatalf("login --credd wrote a credential file (stat: %v)", err)
@@ -272,9 +272,9 @@ queue
 	if st.Mode().Perm() != 0o600 {
 		t.Fatalf("%s has mode %v", usePath, st.Mode())
 	}
-	show := p.run(iwd, filepath.Join(p.bin, "tapis-token"), "show", "--credd")
+	show := p.run(iwd, filepath.Join(p.bin, "tapis-gahp"), "show", "--credd")
 	if !strings.Contains(show, "alice") || !strings.Contains(show, "credd") {
-		t.Fatalf("tapis-token show --credd: %s", show)
+		t.Fatalf("tapis-gahp show --credd: %s", show)
 	}
 
 	ctx := context.Background()
@@ -330,7 +330,7 @@ queue
 	}
 
 	// 4. revoke --credd removes it from the credd.
-	p.run(iwd, filepath.Join(p.bin, "tapis-token"), "revoke", "--credd")
+	p.run(iwd, filepath.Join(p.bin, "tapis-gahp"), "revoke", "--credd")
 	if _, err := store.Load(ctx); err == nil {
 		t.Fatal("credential still in the credd after revoke")
 	} else if !strings.Contains(err.Error(), "no Tapis credential") {
@@ -347,7 +347,7 @@ func TestFileCredential(t *testing.T) {
 	p.home = home
 
 	writeFile(t, filepath.Join(home, "pw"), "secret\n", 0o600)
-	p.run(home, filepath.Join(p.bin, "tapis-token"), "login",
+	p.run(home, filepath.Join(p.bin, "tapis-gahp"), "login",
 		"--base-url", p.tenant.URL, "--username", "alice", "--password-file", filepath.Join(home, "pw"))
 	before, err := tapiscred.Load(credPath)
 	if err != nil {
@@ -386,9 +386,9 @@ queue
 func TestFactoryPerJobCredential(t *testing.T) {
 	p := newPool(t, "TAPIS_GAHP_BASE_URL =\nTAPIS_GAHP_STAGING_DIR =")
 	writeFile(t, filepath.Join(p.home, "pw"), "secret\n", 0o600)
-	p.run(p.home, filepath.Join(p.bin, "tapis-token"), "login", "--credd", "--credd-handle", "frontend_a",
+	p.run(p.home, filepath.Join(p.bin, "tapis-gahp"), "login", "--credd", "--credd-handle", "frontend_a",
 		"--base-url", p.tenant.URL, "--username", "alice", "--password-file", filepath.Join(p.home, "pw"))
-	if out := p.run(p.home, filepath.Join(p.bin, "tapis-token"), "show", "--credd", "--credd-handle", "frontend_a"); !strings.Contains(out, p.tenant.URL) {
+	if out := p.run(p.home, filepath.Join(p.bin, "tapis-gahp"), "show", "--credd", "--credd-handle", "frontend_a"); !strings.Contains(out, p.tenant.URL) {
 		t.Fatalf("show: %s", out)
 	}
 

@@ -159,13 +159,13 @@ golang-htcondor's `config` package, subsystem `TAPIS_GAHP`).
 | Knob | Meaning |
 |---|---|
 | `TAPIS_GAHP_BASE_URL` | Tenant URL, e.g. `https://tacc.tapis.io` |
-| `TAPIS_GAHP_CREDENTIAL_FILE` | A `tapis-token` credential bundle; the GAHP refreshes it |
-| `TAPIS_GAHP_TOKEN_FILE` | JWT file, re-read when it changes (e.g. kept fresh by `tapis-token refresh --daemon`); a bundle here is also accepted |
-| `TAPIS_GAHP_USE_CREDD` | Read each user's bundle from the credd (stored by `tapis-token login --credd`) and refresh it there. Needs `TAPIS_GAHP_BASE_URL`; excludes the file and password knobs. |
+| `TAPIS_GAHP_CREDENTIAL_FILE` | A `tapis-gahp` credential bundle; the GAHP refreshes it |
+| `TAPIS_GAHP_TOKEN_FILE` | JWT file, re-read when it changes (e.g. kept fresh by `tapis-gahp refresh --daemon`); a bundle here is also accepted |
+| `TAPIS_GAHP_USE_CREDD` | Read each user's bundle from the credd (stored by `tapis-gahp login --credd`) and refresh it there. Needs `TAPIS_GAHP_BASE_URL`; excludes the file and password knobs. |
 | `TAPIS_GAHP_CREDD_SERVICE` | credd service name of the bundle (default `tapisgahp`) |
 | `TAPIS_GAHP_USERNAME`, `TAPIS_GAHP_PASSWORD_FILE` | Password grant instead; renewed before the 4h expiry |
 | `TAPIS_GAHP_EXEC_SYSTEM` | Default exec system |
-| `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | The runner app (`deploy/app/`) |
+| `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` | The runner app (`internal/runnerapp`, registered by `tapis-gahp setup`) |
 | `TAPIS_GAHP_STAGING_DIR` | Job dirs on the exec system, relative to its rootDir (default `htcondor-jobs`) |
 | `TAPIS_GAHP_STATE_DIR` | Local completion cache (default `~/.tapis_gahp`) |
 | `TAPIS_GAHP_CLEANUP` | Delete remote job dirs after stage-out (default true) |
@@ -217,18 +217,18 @@ The gridmanager runs the GAHP as the job owner, one GAHP per owner, so
 | Piece | Purpose |
 |---|---|
 | `tapiscred` package | A credential bundle (`{base_url, client_id, client_key, refresh_token, access_token, expiries}`); password and device-code login; a `Store` interface (`FileStore`: JSON, 0600, refreshes serialized with a lock file; `tapiscred/credd`: the HTCondor credd); a refreshing token source |
-| `tapis-token` CLI | `create-client`, `login`, `refresh [--access-token-out F] [--format raw\|credmon] [--daemon]`, `show`, `revoke`; `--credd` selects the credd instead of a file. Runs anywhere, e.g. a GlideinWMS frontend keeping an access token fresh at a known path. |
+| `tapis-gahp` CLI | `create-client`, `login`, `setup` (system, TMS SSH credential, runner app), `app register`, `refresh [--access-token-out F] [--format raw\|credmon] [--daemon]`, `show`, `revoke`; `--credd` selects the credd instead of a file. Runs anywhere, e.g. a GlideinWMS frontend keeping an access token fresh at a known path. |
 | credd credential | `TAPIS_GAHP_USE_CREDD = true`: the GAHP reads the job owner's bundle from the credd, refreshes it in memory, and writes it back. See below. |
 | GAHP-wide credential | `TAPIS_GAHP_CREDENTIAL_FILE` (a bundle; the GAHP refreshes it) or `TAPIS_GAHP_TOKEN_FILE` (a bare token, re-read on change; a bundle there also works) |
 | Per-job credential | `+remote_TapisTokenFile = "/abs/path"` (a bundle or a bare token) or `+remote_TapisCreddHandle` (a credd credential). Status and cancel carry only the job id, so the id carries the job's context: `tapis/<uuid>?base=<tenant>&file=<path>` or `...&credd=<service>&handle=<h>`; a job on the GAHP's own tenant and credential keeps `tapis/<uuid>`. Ids from before this (`tapis/<uuid>` with a `<state>/<uuid>.cred` record) still work. With no GAHP-wide credential, every job must bring one, and `BLAH_PING` succeeds without checking. |
 
 ### Delegation patterns
 
-- **GlideinWMS.** The frontend runs `tapis-token refresh --daemon
+- **GlideinWMS.** The frontend runs `tapis-gahp refresh --daemon
   --access-token-out F`. The frontend ships `F` (a 4 h access token) to the
   factory, and the factory sets `+remote_TapisTokenFile` to where it stored
   the file. The refresh token and client key never leave the frontend.
-- **A user at an AP (e.g. IceCube).** The user runs `tapis-token login
+- **A user at an AP (e.g. IceCube).** The user runs `tapis-gahp login
   --credd` once (with `TAPIS_GAHP_USE_CREDD = true`), or keeps a bundle file
   (`TAPIS_GAHP_CREDENTIAL_FILE = $ENV(HOME)/.tapis/credential.json`, or a
   per-job `+remote_TapisTokenFile`). Either way the GAHP maintains the
@@ -239,7 +239,7 @@ The gridmanager runs the GAHP as the job owner, one GAHP per owner, so
 The bundle lives in the credd, so no refresh token sits on disk owned by the
 user.
 
-- `tapis-token login --credd` sends the bundle to the local credd with
+- `tapis-gahp login --credd` sends the bundle to the local credd with
   `STORE_CRED` (OAuth mode, service `tapisgahp`, `NeedRefresh = false`). The
   credd writes it as `SEC_CREDENTIAL_DIRECTORY_OAUTH/<user>/tapisgahp.use`:
   root-owned, mode 0600, compact JSON. With `NeedRefresh = false` no
@@ -253,7 +253,7 @@ user.
   refresh token it was made with, so every copy keeps working.
 - A missing bundle does not fail `BLAH_PING` (that would leave jobs idle
   with no reason). It fails the submit, so the job is held with "no Tapis
-  credential in the credd (service tapisgahp); store one with `tapis-token
+  credential in the credd (service tapisgahp); store one with `tapis-gahp
   login --credd`". The user stores one and releases the job.
 - The schedd marks a user's OAuth credentials for removal once the user has
   had no jobs for `ABSENT_OWNER_LIFETIME` (5 min), and the credd deletes them
@@ -311,7 +311,7 @@ and OpenAPI specs, and reproduces their quirks:
 | `golang-gahp` client/server tests | Concurrency, RESULTS batching, sync and async modes, threads limit. |
 | `internal/jobspec` tests | Ad parsing; the generated wrapper actually runs with hostile quoting. |
 | backend vs minitapis (Go) | Submit, status, stage-out, cancel, holds, restart from notes. |
-| `test/condor` (Go, CI) | A real mini pool started with golang-htcondor's test harness (master, collector, schedd, credd), the gridmanager running the built `tapis_gahp`, minitapis in-process. credd mode: hold with instructions, `tapis-token login --credd`, release, the GAHP refreshing a revoked token and writing it back, no secret on disk outside the credd's directory, `revoke --credd`. File mode: the GAHP refreshing the bundle file. Skips without HTCondor. |
+| `test/condor` (Go, CI) | A real mini pool started with golang-htcondor's test harness (master, collector, schedd, credd), the gridmanager running the built `tapis_gahp`, minitapis in-process. credd mode: hold with instructions, `tapis-gahp login --credd`, release, the GAHP refreshing a revoked token and writing it back, no secret on disk outside the credd's directory, `revoke --credd`. File mode: the GAHP refreshing the bundle file. Skips without HTCondor. |
 | `test/e2e` (docker compose, CI) | **Stock HTCondor 25.13.2 (`htcondor/mini`)**: schedd -> gridmanager -> `tapis_gahp` -> minitapis, with condor_submit / condor_rm and the job log and history checked. minitapis runs in its own container, so all data moves through the Files API. |
 
 The next step is a real job on a TACC system. Credentials and read-only
@@ -348,8 +348,8 @@ calls work against tacc.tapis.io; a job needs an allocation.
 | Large inputs staged within the submit deadline | Partial. Inputs that take longer than `TAPIS_GAHP_SUBMIT_TIMEOUT` fail the submit; asynchronous stage-in (return the id first, stage from status) would lift this. |
 | `maxMinutes` when the job sets no `batch_runtime` | Falls back to the app (60) or Tapis (10) default; consider a configurable default |
 | Per-job credentials (`+remote_TapisTokenFile`) | Done, tested (including GAHP restart) |
-| `tapiscred` + `tapis-token` CLI: login (password, device), refresh, revoke; GAHP-maintained bundles | Done, tested against minitapis; login and refresh verified on tacc.tapis.io |
-| Credentials in the credd (`TAPIS_GAHP_USE_CREDD`, `tapis-token --credd`) | Done, tested with a real credd (`test/condor`) |
+| `tapiscred` + `tapis-gahp` CLI: login (password, device), refresh, revoke; GAHP-maintained bundles | Done, tested against minitapis; login and refresh verified on tacc.tapis.io |
+| Credentials in the credd (`TAPIS_GAHP_USE_CREDD`, `tapis-gahp --credd`) | Done, tested with a real credd (`test/condor`) |
 | Per-job tenant, credential (file or credd handle) and staging dir; GAHP with no tenant of its own (GlideinWMS factory) | Done, tested (two tenants and a restart with no local record; a factory-style pool with credd handles) |
 | Bulk status (one search per credential), per-tenant rate limits with Retry-After, idempotent submit by `JobDirectory` | Done, tested against minitapis (request counts, a 429 pausing one tenant only, golang-gahp's `blahtest.SubmitIsIdempotent`); not yet run against TACC |
 | `x509UserProxy` / `BLAH_JOB_REFRESH_PROXY` | Not applicable to Tapis; not advertised |

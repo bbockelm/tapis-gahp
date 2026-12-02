@@ -685,6 +685,13 @@ func (c *Client) CancelJob(ctx context.Context, uuid string) error {
 	return err
 }
 
+// Call sends a JSON request (in may be nil) to path (with any query) and
+// decodes the envelope's result into out (which may be nil). Only GET,
+// PUT and DELETE are retried.
+func (c *Client) Call(ctx context.Context, method, path string, in, out any) error {
+	return c.call(ctx, method, path, in, out)
+}
+
 // GetJSON fetches path and decodes the envelope's result into out.
 func (c *Client) GetJSON(ctx context.Context, path string, out any) error {
 	return c.call(ctx, http.MethodGet, path, nil, out)
