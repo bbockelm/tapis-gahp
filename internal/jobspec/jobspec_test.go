@@ -78,11 +78,20 @@ func TestParseRejects(t *testing.T) {
 		`[Iwd = "/x"]`,
 		`[Cmd = "/bin/x"; Iwd = "/x"; TransferOutput = "../escape"]`,
 		`[Cmd = "/bin/x"; Iwd = "/x"; TransferOutput = "/etc/passwd"]`,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TapisSetupFrom = "../systems"]`,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TapisSetupRoot = "scratch/alice"]`,
 	} {
 		a, _ := classad.Parse(ad)
 		if _, err := Parse(a); err == nil {
 			t.Errorf("accepted %s", ad)
 		}
+	}
+}
+
+func TestSetupAttributes(t *testing.T) {
+	s := mustParse(t, `[Cmd = "/bin/x"; Iwd = "/x"; TapisSetupFrom = "stampede3-tapis"; TapisSetupRoot = " /scratch/0001/alice "]`)
+	if s.SetupFrom != "stampede3-tapis" || s.SetupRoot != "/scratch/0001/alice" {
+		t.Fatalf("%+v", s)
 	}
 }
 

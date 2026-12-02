@@ -1,0 +1,193 @@
+# Stampede3 annex
+
+The Stampede3 Annex site app lets a user of an access point (AP) add TACC
+Stampede3 nodes to that AP for their own jobs, from a browser, paid from
+their own TACC allocation. No operator work per user.
+
+## How it works
+
+1. The user connects their TACC account to the HTTP API server (the
+   `site:tacc` connector, TACC's OAuth page). The server stores a Tapis
+   access token in the user's credd entry `webapi-site-tacc` and keeps it
+   fresh.
+2. **Launch** submits one grid-universe job per node, as the user:
+   `grid_resource = batch tapis`, `+remote_TapisCreddService =
+   "webapi-site-tacc"`, `+remote_TapisSetupFrom = "stampede3-tapis"`,
+   `+remote_TapisSetupRoot = "<the user's $SCRATCH>"`, `+TapisAnnex =
+   true`. The executable is `pilot.sh`, from the app's bundle. The input
+   upload asks the server to mint an HTCondor IDTOKEN for the user into the
+   job's sandbox (`htcondor_idtoken`).
+3. On the first job, `tapis_gahp` makes the user's Tapis execution system
+   (`stampede3-<tapis user>`), their TMS SSH key, and the runner app
+   ([admin.md, Setup at submit](admin.md#setup-at-submit)). It then
+   submits the Slurm job through Tapis.
+4. On the compute node, `pilot.sh` downloads an HTCondor tarball and starts
+   a `condor_master` and `condor_startd` that offer the whole node directly
+   to the user's schedd (`STARTD_DIRECT_ATTACH_SCHEDD_NAME`), reachable
+   through the AP's collector as CCB, authenticated with the IDTOKEN. The
+   schedd restricts slots from a user-authenticated startd to that user's
+   jobs (`RestrictToAuthenticatedIdentity`); the startd's `START` also
+   requires the user's `Owner`.
+5. The pilot exits after `--idle` seconds with no claim, five minutes
+   before the Slurm job's end, or when the pilot job is removed (Tapis
+   cancels the Slurm job).
+
+The pilot is `annex/pilot.sh`, based on HTCondor's annex pilots
+(`src/condor_scripts/annex`), with their knobs (`ANNEX_PILOT_*`,
+`AnnexName`, `IsAnnex`, `hpc_annex_request_id`, `STARTD_NOCLAIM_SHUTDOWN`,
+`MASTER.DAEMON_SHUTDOWN_FAST`). `pilot.sh --help` lists its options;
+`--dry-run DIR` writes the configuration and starts nothing.
+
+## Operators
+
+### Requirements
+
+- `tapis-gahp` on the AP (`TAPIS_GAHP` set; nothing else is needed).
+- A `condor_credd` with `SEC_CREDENTIAL_DIRECTORY_OAUTH`.
+- The HTCondor HTTP API server with site apps (`HTTP_API_SITE_APPS_DIR`),
+  not in multi-AP mode.
+- A Tapis OAuth client in the TACC tenant, with the callback
+  `<server>/api/v1/connect/site:tacc/callback`.
+
+### Install the site app
+
+Each `tapis-gahp` release carries `tapis-annex.zip` and
+`tapis-annex.zip.sha256`. Either:
+
+- with `HTTP_API_SITE_APPS_UPLOAD = true`: **Site Apps** in the admin
+  pages, **From a GitHub release**, repository `bbockelm/tapis-gahp`; or
+- copy both files into `HTTP_API_SITE_APPS_DIR`.
+
+Then name who may use it (`condor_reconfig -daemon htcondor-api`):
+
+```
+HTTP_API_SITE_APP_TAPIS_ANNEX_GROUPS = *
+```
+
+`make annex-bundle` builds the same files into `dist/` from source.
+
+### The TACC connector
+
+```
+HTTP_API_CONNECTORS = $(HTTP_API_CONNECTORS) site:tacc
+HTTP_API_CONNECTOR_SITE_TACC_KIND = oauth2
+HTTP_API_CONNECTOR_SITE_TACC_CLIENT_ID = <client id>
+HTTP_API_CONNECTOR_SITE_TACC_CLIENT_SECRET_FILE = /etc/condor/connectors/tacc.secret
+HTTP_API_CONNECTOR_SITE_TACC_AUTHORIZATION_URL = https://tacc.tapis.io/v3/oauth2/authorize
+HTTP_API_CONNECTOR_SITE_TACC_TOKEN_URL = https://tacc.tapis.io/v3/oauth2/tokens
+HTTP_API_CONNECTOR_SITE_TACC_TOKEN_FORMAT = tapis
+HTTP_API_CONNECTOR_SITE_TACC_TRANSFER = direct
+HTTP_API_CONNECTOR_SITE_TACC_GROUPS = *
+```
+
+- `TRANSFER = direct` stores the access token (only) in the credd, under
+  `webapi-site-tacc`; `tapis_gahp` reads it from there.
+- The server keeps the token fresh until `HTTP_API_CONNECTOR_CREDD_KEEPALIVE`
+  (default 7 days) after the user last stored it. Each **Launch** stores
+  it again. Raise the keepalive if pilots wait in Slurm's queue longer.
+- The credd drops a user's credentials `ABSENT_OWNER_LIFETIME` +
+  `SEC_CREDENTIAL_SWEEP_DELAY` after their last job leaves; the next
+  launch stores the token again.
+- To keep the token off execute points (a vanilla job could ask for it
+  with `use_oauth_services`):
+
+  ```
+  SUBMIT_REQUIREMENT_NAMES = $(SUBMIT_REQUIREMENT_NAMES) NoTapisToken
+  SUBMIT_REQUIREMENT_NoTapisToken = ! stringListMember("webapi-site-tacc", OAuthServicesNeeded ?: "")
+  SUBMIT_REQUIREMENT_NoTapisToken_REASON = "The TACC token cannot be sent to jobs."
+  ```
+
+### The pilot's IDTOKEN
+
+```
+HTTP_API_JOB_IDTOKEN_SCOPES = READ, WRITE, ADVERTISE_STARTD
+HTTP_API_JOB_IDTOKEN_GROUPS = annex-users
+# HTTP_API_JOB_IDTOKEN_MAX_LIFETIME = 604800
+```
+
+`HTTP_API_JOB_IDTOKEN_GROUPS` names who may launch pilots (`*` for every
+signed-in user); unset, nobody may.
+
+The app asks for a token valid for the pilot's hours plus three days of
+queue wait, at most seven days; a server with a lower
+`HTTP_API_JOB_IDTOKEN_MAX_LIFETIME` gets its limit, if that still covers
+the run. The token's identity is `<user>@UID_DOMAIN`, signed with
+`HTTP_API_SIGNING_KEY`, which the AP's daemons already trust.
+
+| Level | Where | For |
+|---|---|---|
+| `READ` | collector | the startd looks up the schedd (`STARTD_DIRECT_ATTACH_SCHEDD_POOL`) |
+| `WRITE` | schedd | `DIRECT_ATTACH` |
+| `ADVERTISE_STARTD` | collector | the startd's ads, and `CCB_REGISTER` |
+
+`ADVERTISE_MASTER` is not needed: the pilot's master does not advertise
+(`MASTER.COLLECTOR_HOST` is empty).
+
+### Authorization at the AP
+
+- The collector admits the users' identities for `ADVERTISE_STARTD` and
+  `READ`, e.g.
+  `COLLECTOR.ALLOW_ADVERTISE_STARTD = $(ALLOW_ADVERTISE_STARTD) *@$(UID_DOMAIN)`.
+- The schedd admits them for `WRITE` (it usually does), and **not** for
+  `DAEMON`: a startd authorized at `DAEMON` gets slots any user's jobs may
+  use.
+- A user's token can advertise any startd ad to that collector. If a
+  negotiator reads it, keep users' slots from it, e.g.
+  `NEGOTIATOR_SLOT_CONSTRAINT = AuthenticatedIdentity =?= undefined || regexp("^condor@", AuthenticatedIdentity)`
+  (adapt to the pool's daemon identities), or give the pilots a separate
+  annex collector for CCB and ads (the app's **CCB / annex collector**,
+  the pilot's `--ccb`).
+- Network: Stampede3 compute nodes connect out to the collector (CCB) and
+  the schedd, so those ports (9618 with shared port) must be open to
+  TACC's address ranges. The schedd reaches the startd through CCB.
+- `IDTOKENS` authenticates both sides: the pilot sends its claim ids only
+  to a daemon that holds the signing key.
+
+### tapis_gahp
+
+Nothing beyond `TAPIS_GAHP`. Optional:
+
+```
+TAPIS_GAHP_ALLOWED_BASE_URLS = https://tacc.tapis.io
+```
+
+The app sends the setup attributes itself; `TAPIS_GAHP_SETUP_FROM` and
+`TAPIS_GAHP_SETUP_ROOT` are for other submitters. With an HTCondor that
+has the `tapis` grid type, the app's **Use HTCondor's tapis grid type**
+submits `grid_resource = tapis https://tacc.tapis.io` instead.
+
+## Users
+
+1. **Log in to Stampede3 over SSH once** (with MFA). TACC's key service
+   can make the key Tapis uses only for an account that exists there.
+2. On a login node, `echo $SCRATCH` gives your scratch directory, and
+   `/usr/local/etc/taccinfo` your allocations.
+3. In the app, **Connect TACC** opens TACC's page in a new window; approve
+   it, then come back. **Store token** puts a short-lived token in the
+   AP's credential store; **Launch** does it too.
+4. Fill in your `$SCRATCH`, allocation, queue, nodes and hours, and
+   **Launch**. Each node is one pilot job.
+
+What follows:
+
+- The first launch makes your Tapis system `stampede3-<you>`, its SSH key
+  and the runner app, under `$SCRATCH`; later launches reuse them.
+- The pilot waits in Stampede3's queue, then joins this AP. Your idle jobs
+  that fit run on it, one node's cores and memory shared among them. Only
+  your jobs run there.
+- A job can name the annex: `+TargetAnnexName = "tacc-<you>"`. With
+  **Run only jobs that name this annex**, only such jobs run there.
+- Your allocation is charged for whole nodes from start until the pilot
+  exits: after the idle time with no job, or five minutes before its hours
+  are up. **Remove** stops it.
+- The pilot's output is `pilot.out` and `pilot.err`; HTCondor's logs come
+  back as `pilot-logs.tar.gz`.
+
+| Status | Meaning |
+|---|---|
+| Setting up TACC and submitting | `tapis_gahp` is preparing your Tapis account or uploading the pilot |
+| In Stampede3's queue | waiting in Slurm |
+| Running on Stampede3 | the node is up; the slot count shows it in the pool |
+| Stopped: `setting up Tapis for ... log in once over SSH ...` | your account does not exist on Stampede3 yet: log in over SSH once, remove the pilot, launch again |
+| Stopped: `no Tapis credential in the credd ...` | **Store token** (or **Connect TACC** again), then launch again |
+| Stopped: `Tapis job failed: ...` | Slurm or Tapis refused the job: check the allocation and queue |

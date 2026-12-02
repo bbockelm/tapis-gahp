@@ -91,6 +91,11 @@ type Config struct {
 	// SetupRecord is the job owner's ~/.tapis/setup.json: the system and app
 	// htcondor-tapis setup made, the defaults for jobs that name none.
 	SetupRecord string
+	// SetupFrom and SetupRoot are the defaults of a job's TapisSetupFrom
+	// and TapisSetupRoot: with both, a job whose owner has no execution
+	// system or runner app gets them made (as htcondor-tapis setup does)
+	// before it is submitted. SetupRoot may hold {tapis_user}.
+	SetupFrom, SetupRoot string
 	// RateLimit bounds the requests sent to each tenant; nil is unlimited.
 	// Each tenant has its own limiter, so one tenant's overload (429 with
 	// Retry-After) does not hold back the others.
@@ -125,6 +130,8 @@ type core struct {
 	stageOut map[string]*stageResult // in-flight and finished stage-outs, by uuid
 	stagings map[string]*stagingRun  // stagings under way, by submit-key hash
 	versions map[string]appVersion   // resolved "latest" app versions
+
+	setups autoSetups // per-user setups made or checked at submit
 
 	// ctx scopes work that outlives a request: stage-outs and cleanup.
 	ctx    context.Context
@@ -176,6 +183,7 @@ func New(c *tapis.Client, cfg Config) *Backend {
 		stageOut: map[string]*stageResult{},
 		stagings: map[string]*stagingRun{},
 		versions: map[string]appVersion{},
+		setups:   autoSetups{gates: map[string]chan struct{}{}, done: map[string]time.Time{}},
 		ctx:      ctx,
 		cancel:   cancel,
 	}}
@@ -373,21 +381,41 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 			return id, nil
 		}
 	}
-	// The system and app: the job's, else the administrator's default
-	// (which may be a {tapis_user} template), else what htcondor-tapis setup
-	// made for the job owner on this tenant.
+	// The system and app: the job's, else the one the job asks to have set
+	// up, else the administrator's default (which may be a {tapis_user}
+	// template), else what htcondor-tapis setup made for the job owner on
+	// this tenant, else the one the administrator's setup default makes.
 	rec, haveRec := setup.LoadRecord(b.cfg.SetupRecord)
 	haveRec = haveRec && rec.For(b.c.BaseURL)
-	system := b.cfg.ExecSystemID
-	if spec.ExecSystemID != "" {
-		system = spec.ExecSystemID
+	setupFrom, setupRoot := spec.SetupFrom, spec.SetupRoot
+	if setupFrom == "" {
+		setupFrom = b.cfg.SetupFrom
+	}
+	if setupRoot == "" {
+		setupRoot = setup.Expand(b.cfg.SetupRoot, tapisUser)
+	}
+	autoSystem := ""
+	if setupFrom != "" && tapisUser != "" {
+		o := setup.Options{User: tapisUser, From: setupFrom}
+		o.Defaults()
+		autoSystem = o.System
+	}
+	system := spec.ExecSystemID
+	if system == "" && spec.SetupFrom != "" {
+		system = autoSystem
+	}
+	if system == "" {
+		system = b.cfg.ExecSystemID
 	}
 	if system == "" && haveRec {
 		system = rec.System
 	}
+	if system == "" {
+		system = autoSystem
+	}
 	system = setup.Expand(system, tapisUser)
 	if system == "" {
-		return "", errors.New("no Tapis execution system: run `htcondor-tapis setup`, or name one with +remote_TapisExecSystemId")
+		return "", errors.New("no Tapis execution system: run `htcondor-tapis setup`, name one with +remote_TapisExecSystemId, or have tapis_gahp make one with +remote_TapisSetupFrom and +remote_TapisSetupRoot")
 	}
 	appID, appVersion := b.cfg.AppID, b.cfg.AppVersion
 	if spec.AppID != "" {
@@ -402,6 +430,11 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	appID = setup.Expand(appID, tapisUser)
 	if appID == "" {
 		return "", errors.New("no Tapis app: run `htcondor-tapis setup`, or name one with +remote_TapisAppId")
+	}
+	if setupFrom != "" && tapisUser != "" {
+		if err := b.ensureSetup(ctx, setupFrom, setupRoot, tapisUser, system, appID); err != nil {
+			return "", err
+		}
 	}
 	if appVersion, err = b.resolveAppVersion(ctx, appID, appVersion); err != nil {
 		return "", err

@@ -14,6 +14,9 @@
 //	# submit file
 //	universe = grid
 //	grid_resource = batch tapis
+//	# or, with an HTCondor that has the tapis grid type, which passes the
+//	# tenant and system to tapis_gahp as arguments:
+//	grid_resource = tapis https://tacc.tapis.io stampede3-{tapis_user}
 //
 // Each setting is read, in order of precedence, from a command-line flag,
 // an environment variable of the same name, or the HTCondor configuration.
@@ -26,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/signal"
 	"os/user"
@@ -100,6 +104,8 @@ var knobs = []struct{ name, help string }{
 	{"TAPIS_GAHP_EXEC_SYSTEM", "default Tapis execution system"},
 	{"TAPIS_GAHP_APP_ID", "Tapis app that runs the job wrapper"},
 	{"TAPIS_GAHP_APP_VERSION", "version of TAPIS_GAHP_APP_ID (default: latest)"},
+	{"TAPIS_GAHP_SETUP_FROM", "system to copy (e.g. stampede3-tapis) when a job's owner has no execution system or runner app: tapis_gahp makes them at submit, as htcondor-tapis setup does (jobs: +remote_TapisSetupFrom)"},
+	{"TAPIS_GAHP_SETUP_ROOT", "rootDir of a system TAPIS_GAHP_SETUP_FROM makes; {tapis_user} is replaced (jobs: +remote_TapisSetupRoot)"},
 	{"TAPIS_GAHP_STAGING_DIR", "job directories on the exec system, relative to its rootDir (default htcondor-jobs)"},
 	{"TAPIS_GAHP_STATE_DIR", "local record of delivered jobs and of stage-ins under way (default ~/.tapis_gahp)"},
 	{"TAPIS_GAHP_CLEANUP", "delete remote job directories after outputs arrive (default true)"},
@@ -136,6 +142,9 @@ func run() error {
 	if *showVersion {
 		fmt.Println("tapis_gahp", version)
 		return nil
+	}
+	if err := applyGridResource(s, fs.Args()); err != nil {
+		return err
 	}
 	if !*noCondor {
 		if cfg, err := config.NewWithOptions(config.ConfigOptions{Subsystem: "TAPIS_GAHP"}); err == nil {
@@ -213,7 +222,7 @@ func run() error {
 			if service == "" {
 				service = defService
 			}
-			return &tapiscred.Source{Store: &credd.Store{Service: service, Handle: handle, Config: s.condor}, BaseURL: base}
+			return &credd.Source{Store: &credd.Store{Service: service, Handle: handle, Config: s.condor}, BaseURL: base}
 		}
 	}
 
@@ -243,6 +252,8 @@ func run() error {
 		// The job owner's own login and setup, for jobs that name neither.
 		DefaultCredentialFile: filepath.Join(userDir, "credential.json"),
 		SetupRecord:           filepath.Join(userDir, "setup.json"),
+		SetupFrom:             s.get("TAPIS_GAHP_SETUP_FROM"),
+		SetupRoot:             s.get("TAPIS_GAHP_SETUP_ROOT"),
 		RateLimit: &ratelimit.Options{
 			RequestsPerSecond: float64(s.integer("TAPIS_GAHP_MAX_REQUESTS_PER_SECOND", 5)),
 			MaxInFlight:       s.integer("TAPIS_GAHP_MAX_REQUESTS_IN_FLIGHT", 16),
@@ -268,6 +279,29 @@ func run() error {
 	err = srv.Serve(ctx, os.Stdin, os.Stdout)
 	log.Info("tapis_gahp exiting", "reason", err)
 	return err
+}
+
+// applyGridResource takes the words after the grid type of
+// `grid_resource = tapis <tenant URL> [<system>]`, which the gridmanager
+// passes as arguments, as the tenant and execution system. They override
+// the configuration; a job's own attributes override them.
+func applyGridResource(s *settings, args []string) error {
+	if len(args) > 2 {
+		return fmt.Errorf("usage: tapis_gahp [flags] [<tenant URL> [<execution system>]]; got %q", args)
+	}
+	if len(args) >= 1 {
+		u, err := url.Parse(args[0])
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("tenant %q (from grid_resource) is not an http(s) URL", args[0])
+		}
+		if *s.flags["TAPIS_GAHP_BASE_URL"] == "" {
+			*s.flags["TAPIS_GAHP_BASE_URL"] = strings.TrimRight(args[0], "/")
+		}
+	}
+	if len(args) == 2 && *s.flags["TAPIS_GAHP_EXEC_SYSTEM"] == "" {
+		*s.flags["TAPIS_GAHP_EXEC_SYSTEM"] = args[1]
+	}
+	return nil
 }
 
 // currentUmask reads the process umask. Umask can only be read by setting

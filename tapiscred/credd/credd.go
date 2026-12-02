@@ -112,6 +112,15 @@ func (s *Store) client() (*htcondor.CedarCredd, error) {
 
 // Load fetches the bundle.
 func (s *Store) Load(ctx context.Context) (*tapiscred.Bundle, error) {
+	raw, err := s.loadRaw(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tapiscred.ParseBundle(raw, s.String())
+}
+
+// loadRaw fetches the stored document, whatever it holds.
+func (s *Store) loadRaw(ctx context.Context) ([]byte, error) {
 	c, err := s.client()
 	if err != nil {
 		return nil, err
@@ -123,7 +132,7 @@ func (s *Store) Load(ctx context.Context) (*tapiscred.Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the Tapis credential from %s: %w", s, err)
 	}
-	return tapiscred.ParseBundle(raw, s.String())
+	return raw, nil
 }
 
 // Save stores the bundle, replacing any earlier one.

@@ -106,6 +106,10 @@ func (f FileStore) Save(_ context.Context, b *Bundle) error { return b.Save(f.Pa
 func (f FileStore) Lock(context.Context) (func(), error)    { return lockFile(f.Path + ".lock") }
 func (f FileStore) String() string                          { return f.Path }
 
+// LockFile takes an exclusive advisory lock on path, creating it if needed,
+// and returns the unlock function.
+func LockFile(path string) (func(), error) { return lockFile(path) }
+
 // WriteFileAtomic writes data to a temporary file beside path, syncs it,
 // and renames it into place, so readers never see a partial file.
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
