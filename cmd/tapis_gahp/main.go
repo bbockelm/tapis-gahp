@@ -213,7 +213,7 @@ func run() error {
 			if service == "" {
 				service = defService
 			}
-			return &tapiscred.Source{Store: &credd.Store{Service: service, Handle: handle, Config: s.condor}, BaseURL: base}
+			return &credd.Source{Store: &credd.Store{Service: service, Handle: handle, Config: s.condor}, BaseURL: base}
 		}
 	}
 
