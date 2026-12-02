@@ -3,7 +3,7 @@ GOARCH ?= $(shell $(GO) env GOARCH)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: all build build-release linux test race vet e2e rpm deb packages clean
+.PHONY: all build build-release linux test race vet e2e e2e-glideinwms rpm deb packages clean
 
 all: build
 
@@ -30,6 +30,11 @@ race:
 # Real HTCondor (htcondor/mini) -> gridmanager -> tapis_gahp -> minitapis.
 e2e: linux
 	./test/e2e/run.sh
+
+# GlideinWMS factory and frontend -> HTCondor-CE -> tapis_gahp -> minitapis.
+# Slow (OSG packages, a real glidein); opt-in.
+e2e-glideinwms: linux
+	./test/glideinwms/run.sh
 
 # Static linux binaries for packaging: PKG_ARCH=amd64|arm64.
 PKG_ARCH ?= $(shell $(GO) env GOARCH)

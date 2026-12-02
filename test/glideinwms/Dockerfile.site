@@ -1,0 +1,13 @@
+# The "HPC site": minitapis runs each Tapis job as a local process, here
+# the glidein. EL9 userland, so the factory's HTCondor tarball runs, plus
+# what glidein_startup.sh needs. Jobs run as an unprivileged user, as on a
+# real batch node.
+FROM almalinux:9
+RUN dnf -y install procps-ng which hostname tar gzip findutils python3 perl util-linux \
+        bind-utils iproute && dnf clean all && \
+    useradd -m tapis && mkdir -p /hpc /var/lib/minitapis && chown tapis: /hpc /var/lib/minitapis
+COPY bin/linux/minitapis /usr/local/bin/minitapis
+COPY test/e2e/minitapis-seed.json /etc/minitapis/seed.json
+USER tapis
+EXPOSE 8080
+CMD ["/usr/local/bin/minitapis", "-listen", ":8080", "-config", "/etc/minitapis/seed.json", "-data", "/var/lib/minitapis"]

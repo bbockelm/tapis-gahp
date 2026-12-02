@@ -1,0 +1,49 @@
+# GlideinWMS -> HTCondor-CE -> tapis_gahp -> Tapis (minitapis), end to end.
+# Built from the repository root after `make linux`; run by run.sh.
+x-gwms: &gwms
+  image: tapis-gahp-gwms-test
+  volumes:
+    - shared:/shared
+
+services:
+  minitapis:
+    build:
+      context: ../..
+      dockerfile: test/glideinwms/Dockerfile.site
+    hostname: minitapis
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 2s
+      retries: 30
+
+  issuer:
+    <<: *gwms
+    build:
+      context: ../..
+      dockerfile: test/glideinwms/Dockerfile
+    hostname: issuer
+    command: ["issuer"]
+
+  ce:
+    <<: *gwms
+    # HTCondor finds a remote schedd by its fully qualified name.
+    hostname: ce.gwms.test
+    networks:
+      default:
+        aliases: [ce.gwms.test]
+    command: ["ce"]
+    depends_on: [issuer, minitapis]
+
+  factory:
+    <<: *gwms
+    hostname: factory
+    command: ["factory"]
+
+  vo:
+    <<: *gwms
+    hostname: vo
+    command: ["vo"]
+    depends_on: [factory, issuer]
+
+volumes:
+  shared:
