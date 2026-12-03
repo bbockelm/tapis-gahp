@@ -3,6 +3,7 @@ package setup_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,7 +19,12 @@ import (
 // runs only containers (as TACC's stampede3-tapis).
 func tenant(t *testing.T) (*testenv.Tenant, *tapis.Client) {
 	t.Helper()
-	tn := testenv.New(t, minitapis.Config{RequireCredentials: true})
+	return tenantWith(t, minitapis.Config{RequireCredentials: true})
+}
+
+func tenantWith(t *testing.T, cfg minitapis.Config) (*testenv.Tenant, *tapis.Client) {
+	t.Helper()
+	tn := testenv.New(t, cfg)
 	if err := tn.CreateSystemJSON("admin", []byte(`{"id":"bighpc-tapis","systemType":"LINUX","host":"bighpc.example.org",
 		"defaultAuthnMethod":"PKI_KEYS","rootDir":"/","canExec":true,"jobWorkingDir":"HOST_EVAL($SCRATCH)/tapis/${JobUUID}",
 		"jobRuntimes":[{"runtimeType":"SINGULARITY"}],"canRunBatch":true,"batchScheduler":"SLURM",
@@ -124,5 +130,63 @@ func TestVerify(t *testing.T) {
 	f := failed(setup.Verify(context.Background(), c, o))
 	if len(f) != 1 || !strings.Contains(f[0], "archive") || !strings.Contains(f[0], "app register") {
 		t.Fatalf("missing archive: %v", f)
+	}
+}
+
+// credd serves one token, as the credd source does: once a token is
+// invalidated, it has no other until the credd is written again.
+type credd struct {
+	tok         string
+	invalidated int
+}
+
+func (s *credd) Token(context.Context) (string, error) {
+	if s.invalidated > 0 {
+		return "", errors.New("the access token in the credd was refused by Tapis and has not been replaced")
+	}
+	return s.tok, nil
+}
+
+func (s *credd) Invalidate(string) { s.invalidated++ }
+
+// Tapis answers a system with no SSH credential yet with 401
+// SSH_POOL_MISSING_CREDENTIALS. That is not the token's fault: setup
+// makes the credential, and the token stays in use.
+func TestSetupWithATokenThatCannotBeReplaced(t *testing.T) {
+	tn, c := tenant(t)
+	tok, err := c.Tokens.Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &credd{tok: tok}
+	c.Tokens = src
+	var log bytes.Buffer
+	o := setup.Options{User: "alice", From: "bighpc-tapis", RootDir: "/scratch/0001/alice", Log: &log}
+	if _, err := setup.Run(context.Background(), c, o); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if !strings.Contains(log.String(), "created an SSH credential") || src.invalidated != 0 {
+		t.Fatalf("invalidated %d times; log:\n%s", src.invalidated, log.String())
+	}
+	_ = tn
+}
+
+// A new key is not usable at once: Tapis cannot open an SSH session with
+// it until TACC's key service has put it on the host. Setup waits for
+// that, and gives up with Tapis's error.
+func TestSetupWaitsForANewKey(t *testing.T) {
+	setup.ShortCredentialWait(t)
+	o := setup.Options{User: "alice", From: "bighpc-tapis", RootDir: "/scratch/0001/alice"}
+	_, c := tenantWith(t, minitapis.Config{RequireCredentials: true, NewKeySessionFailures: 3})
+	var log bytes.Buffer
+	o.Log = &log
+	if _, err := setup.Run(context.Background(), c, o); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+
+	_, c = tenantWith(t, minitapis.Config{RequireCredentials: true, NewKeySessionFailures: 1000})
+	_, err := setup.Run(context.Background(), c, o)
+	if err == nil || !strings.Contains(err.Error(), "UNABLE_TO_ESTABLISH_SESSION") {
+		t.Fatalf("a key never usable: %v", err)
 	}
 }

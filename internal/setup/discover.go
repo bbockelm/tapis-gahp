@@ -157,7 +157,7 @@ func ensureProbeApp(ctx context.Context, c *tapis.Client, o *Options, app, helpe
 		"containerImage": "tapis://" + helper + "/" + probeDirName + "/no-archive.tgz",
 		"jobAttributes":  map[string]any{"execSystemId": helper},
 	}
-	if err := c.Call(ctx, http.MethodPost, "/v3/apps", def, nil); err != nil {
+	if err := createApp(ctx, c, def); err != nil {
 		return fmt.Errorf("creating app %s: %w", app, err)
 	}
 	o.logf("registered app %s %s to find $SCRATCH", app, probeAppVersion)

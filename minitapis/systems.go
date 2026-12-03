@@ -456,6 +456,19 @@ func hasParentTraversal(p string) bool {
 	return false
 }
 
+// settlingKey reports whether the user's new key for the system cannot
+// be used yet, counting the attempt.
+func (s *Server) settlingKey(systemID, user string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := systemID + "/" + user
+	if s.settling[k] <= 0 {
+		return false
+	}
+	s.settling[k]--
+	return true
+}
+
 func (s *Server) hasCredential(systemID, user string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -501,6 +514,7 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 	}
 	s.mu.Lock()
 	s.creds[id+"/"+target] = true
+	s.settling[id+"/"+target] = s.cfg.NewKeySessionFailures
 	s.mu.Unlock()
 	s.writeSuccess(w, http.StatusOK, fmt.Sprintf("SYSAPI_CRED_UPDATED Credential updated. %s System: %s User: %s", s.authMsg(user), id, target), nil)
 }

@@ -110,6 +110,12 @@ type Config struct {
 	// (POST /v3/systems/credential/{id}/user/{user}), as on a real host.
 	RequireCredentials bool
 
+	// NewKeySessionFailures is how many Files operations on a system
+	// fail with SSH_POOL_UNABLE_TO_ESTABLISH_SESSION after a user's
+	// credential for it is made, as at TACC while the key service puts a
+	// new key on the host (about two minutes on Vista, 2026-12-03).
+	NewKeySessionFailures int
+
 	// NoAccount lists users with no account on a host, as "user" (every
 	// host) or "user@host": creating their TMS keys there fails, as at
 	// TACC for someone who has never logged in to the machine.
@@ -152,6 +158,7 @@ type Server struct {
 	faults    []*faultState
 	revoked   map[string]bool
 	creds     map[string]bool // systemID + "/" + user
+	settling  map[string]int  // systemID + "/" + user: session failures to come
 	closed    bool
 
 	// OAuth2 state (oauth.go).
@@ -233,17 +240,18 @@ func New(cfg Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:     cfg,
-		log:     cfg.Logger,
-		started: time.Now().UTC(),
-		ctx:     ctx,
-		cancel:  cancel,
-		users:   map[string]string{},
-		systems: map[string]*System{},
-		apps:    map[string][]*App{},
-		jobs:    map[string]*jobState{},
-		revoked: map[string]bool{},
-		creds:   map[string]bool{},
+		cfg:      cfg,
+		log:      cfg.Logger,
+		started:  time.Now().UTC(),
+		ctx:      ctx,
+		cancel:   cancel,
+		users:    map[string]string{},
+		systems:  map[string]*System{},
+		apps:     map[string][]*App{},
+		jobs:     map[string]*jobState{},
+		revoked:  map[string]bool{},
+		creds:    map[string]bool{},
+		settling: map[string]int{},
 		tenant: TenantConfig{
 			AllowableGrantTypes:    append([]string(nil), cfg.AllowableGrantTypes...),
 			DefaultAccessTokenTTL:  cfg.TokenTTL,
@@ -388,6 +396,8 @@ func (s *Server) routes() {
 	// Apps.
 	m.HandleFunc("POST /v3/apps", s.auth(s.handleCreateApp))
 	m.HandleFunc("GET /v3/apps/{id}", s.auth(s.handleGetApp))
+	m.HandleFunc("POST /v3/apps/{id}/delete", s.auth(s.handleSetDeleted(true)))
+	m.HandleFunc("POST /v3/apps/{id}/undelete", s.auth(s.handleSetDeleted(false)))
 	m.HandleFunc("GET /v3/apps/{id}/{version}", s.auth(s.handleGetApp))
 
 	// Files.

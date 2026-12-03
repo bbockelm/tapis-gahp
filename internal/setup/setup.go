@@ -211,6 +211,12 @@ func checkSystem(sys map[string]any, o *Options) error {
 	return nil
 }
 
+// noSession is Tapis failing to open an SSH session to the host.
+func noSession(err error) bool {
+	var ae *tapis.APIError
+	return errors.As(err, &ae) && strings.Contains(ae.Message, "UNABLE_TO_ESTABLISH_SESSION")
+}
+
 func missingCredential(err error) bool {
 	var ae *tapis.APIError
 	return errors.As(err, &ae) && (strings.Contains(ae.Message, "MISSING_CREDENTIALS") || strings.Contains(ae.Message, "CRED_NOT_FOUND"))
@@ -219,10 +225,10 @@ func missingCredential(err error) bool {
 // ensureAccess lists the root directory, creating the user's TMS
 // credential first if the system has none.
 // How long ensureAccess waits, doubling, for a new credential to be
-// used: about a minute in all.
+// used: about two minutes in all.
 var (
 	credentialWait    = 2 * time.Second
-	credentialWaitMax = 32 * time.Second
+	credentialWaitMax = 64 * time.Second
 )
 
 func ensureAccess(ctx context.Context, c *tapis.Client, o *Options) error {
@@ -239,11 +245,12 @@ func ensureAccess(ctx context.Context, c *tapis.Client, o *Options) error {
 		return fmt.Errorf("creating your SSH credential on %s with TACC's key service (the system's defaultAuthnMethod must be TMS_KEYS, and your account on the host must exist: log in once over SSH): %w", o.System, err)
 	}
 	o.logf("created an SSH credential for %s on %s", o.User, o.System)
-	// Tapis can go on answering "missing credentials" for a little while
-	// after one is made, having just failed without it.
+	// Tapis can go on failing for a minute or two after one is made:
+	// "missing credentials", having just failed without it, then no SSH
+	// session until TACC's key service has put the key on the host.
 	for wait := credentialWait; ; wait *= 2 {
 		_, err = c.ListFiles(ctx, o.System, "")
-		if err == nil || !missingCredential(err) || wait > credentialWaitMax {
+		if err == nil || !missingCredential(err) && !noSession(err) || wait > credentialWaitMax {
 			break
 		}
 		select {
@@ -256,6 +263,21 @@ func ensureAccess(ctx context.Context, c *tapis.Client, o *Options) error {
 		return fmt.Errorf("listing %s on %s with the new credential: %w", o.RootDir, o.System, err)
 	}
 	o.logf("Tapis can reach %s as %s", o.System, o.User)
+	return nil
+}
+
+// createApp creates an app version, or undeletes it: Tapis keeps a
+// deleted app, which it does not show but will not create again.
+func createApp(ctx context.Context, c *tapis.Client, def map[string]any) error {
+	err := c.Call(ctx, http.MethodPost, "/v3/apps", def, nil)
+	var ae *tapis.APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusConflict || !strings.Contains(ae.Message, "APP_EXISTS") {
+		return err
+	}
+	id, _ := def["id"].(string)
+	if uerr := c.Call(ctx, http.MethodPost, "/v3/apps/"+url.PathEscape(id)+"/undelete", nil, nil); uerr != nil {
+		return fmt.Errorf("%w; undeleting it: %v", err, uerr)
+	}
 	return nil
 }
 
@@ -273,7 +295,7 @@ func RegisterApp(ctx context.Context, c *tapis.Client, o *Options) error {
 	if err := c.UploadBytes(ctx, o.System, archive, runnerapp.Archive()); err != nil {
 		return fmt.Errorf("uploading the app archive to %s: %w", o.System, err)
 	}
-	if err := c.Call(ctx, http.MethodPost, "/v3/apps", runnerapp.Definition(o.App, o.System, archive), nil); err != nil {
+	if err := createApp(ctx, c, runnerapp.Definition(o.App, o.System, archive)); err != nil {
 		return fmt.Errorf("creating app %s: %w", o.App, err)
 	}
 	o.logf("registered app %s %s (archive %s on %s)", o.App, runnerapp.Version, archive, o.System)
