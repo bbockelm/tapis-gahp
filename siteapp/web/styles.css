@@ -242,3 +242,13 @@ td {
     color: var(--muted);
   }
 }
+
+#test-output {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  font-size: 0.9em;
+}

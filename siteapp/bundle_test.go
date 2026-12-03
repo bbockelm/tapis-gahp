@@ -374,6 +374,9 @@ func TestSubmitFileContract(t *testing.T) {
 func appCall(t *testing.T, fn string, args ...any) string {
 	t.Helper()
 	node := nodeOrSkip(t)
+	if args == nil {
+		args = []any{}
+	}
 	in, _ := json.Marshal(args)
 	script := `const m = require(process.argv[1]); const r = m[process.argv[2]](...JSON.parse(process.argv[3]));
 process.stdout.write(typeof r === "string" ? r : JSON.stringify(r));`
@@ -584,5 +587,88 @@ func TestGlideinError(t *testing.T) {
 		if got := appCall(t, "glideinError", c.stderr); got != c.want {
 			t.Errorf("glideinError(%q) = %q, want %q", c.stderr, got, c.want)
 		}
+	}
+}
+
+// The test job runs only on the user's annex, and its script reports
+// where it ran and the slot it had.
+func TestTestJobContract(t *testing.T) {
+	text := appCall(t, "buildTestSubmit", "tacc-alice")
+	sf, err := htcondor.ParseSubmitFile(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	job, err := sf.MakeJobAd(htcondor.JobID{Cluster: 1, Proc: 0}, nil)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if b, _ := job.EvaluateAttrBool("TapisAnnexTest"); !b {
+		t.Errorf("no TapisAnnexTest marker:\n%s", job)
+	}
+	if b, _ := job.EvaluateAttrBool("TapisAnnex"); b {
+		t.Errorf("the test job would be listed as a glidein:\n%s", job)
+	}
+	if s, _ := job.EvaluateAttrString("TargetAnnexName"); s != "tacc-alice" {
+		t.Errorf("TargetAnnexName %q", s)
+	}
+	if u, _ := job.EvaluateAttrInt("JobUniverse"); u != 5 {
+		t.Errorf("JobUniverse %d", u)
+	}
+	req, ok := job.Lookup("Requirements")
+	if !ok {
+		t.Fatalf("no Requirements:\n%s", job)
+	}
+	// Submit's default Arch and OpSys are those of the host the test runs
+	// on; the slot takes them.
+	host := func(attr string) string {
+		if m := regexp.MustCompile(`TARGET\.` + attr + ` == ("[^"]*")`).FindStringSubmatch(req.String()); m != nil {
+			return m[1]
+		}
+		return `"unused"`
+	}
+	for _, c := range []struct {
+		annex string
+		want  bool
+	}{{`"tacc-alice"`, true}, {`"tacc-bob"`, false}, {"undefined", false}} {
+		m, err := classad.Parse(`[AnnexName = ` + c.annex + `; Arch = ` + host("Arch") + `; OpSys = ` + host("OpSys") + `;
+			Disk = 100000000; Memory = 190000; Cpus = 48; HasFileTransfer = true; FileSystemDomain = "stampede3";
+			CondorVersion = "$CondorVersion: 25.12.0 2026-01-01 $"]`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := job.EvaluateExprWithTarget(req, m).BoolValue(); got != c.want {
+			t.Errorf("AnnexName %s: Requirements %v, want %v (%s)", c.annex, got, c.want, req)
+		}
+	}
+
+	// The script.
+	script := appCall(t, "testScript")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "annex-test.sh")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if sc, err := exec.LookPath("shellcheck"); err == nil {
+		if out, err := exec.Command(sc, path).CombinedOutput(); err != nil {
+			t.Errorf("shellcheck: %v\n%s", err, out)
+		}
+	}
+	ad := filepath.Join(dir, ".machine.ad")
+	if err := os.WriteFile(ad, []byte("AnnexName = \"tacc-alice\"\nCpus = 1\nMemory = 128\nName = \"slot1_1@c123\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", path)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "_CONDOR_MACHINE_AD=" + ad}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"Ran on ", "cores.", `AnnexName = "tacc-alice"`, "Cpus = 1", "Memory = 128"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(string(out), "slot1_1") {
+		t.Errorf("output has more of the machine ad than asked:\n%s", out)
 	}
 }

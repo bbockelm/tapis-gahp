@@ -202,6 +202,9 @@ What follows:
 - The glidein waits in Stampede3's queue, then joins this AP. Your idle jobs
   that fit run on it, one node's cores and memory shared among them. Only
   your jobs run there.
+- **Run a test job** submits a one-core job that only your annex can
+  run. When a glidein takes it, the app shows where it ran and the slot
+  it had, then removes it. Click again to cancel it.
 - A job can name the annex: `+TargetAnnexName = "tacc-<you>"`. With
   **Run only jobs that name this annex**, only such jobs run there.
 - Your allocation is charged for whole nodes from start until the glidein
@@ -216,7 +219,7 @@ What follows:
 |---|---|
 | Setting up TACC and submitting | `tapis_gahp` is preparing your Tapis account or uploading the glidein |
 | In Stampede3's queue | waiting in Slurm |
-| Running on Stampede3 | the node is up and the glidein is running |
+| Running on Stampede3 | the node is up; **Run a test job** checks that it takes jobs |
 | Glidein failed (exit N): ... | the glidein stopped before or while running HTCondor; the message says why |
 | Stopped: `setting up Tapis for ... log in once over SSH ...` | your account does not exist on Stampede3 yet: log in over SSH once, remove the glidein, launch again |
 | Stopped: `no Tapis credential in the credd ...` | **Store token** (or **Connect TACC** again), then launch again |
