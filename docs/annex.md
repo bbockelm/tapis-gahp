@@ -47,7 +47,9 @@ The pilot is `annex/pilot.sh`, based on HTCondor's annex pilots
 - The HTCondor HTTP API server with site apps (`HTTP_API_SITE_APPS_DIR`),
   not in multi-AP mode.
 - A Tapis OAuth client in the TACC tenant, with the callback
-  `<server>/api/v1/connect/site:tacc/callback`.
+  `<server>/api/v1/connect/site:tacc/callback`: in TapisUI
+  (`https://tacc.tapis.io/#/authenticator`), **Create Client**. Its
+  details show the client key.
 
 ### Install the site app
 
@@ -76,12 +78,16 @@ HTTP_API_CONNECTOR_SITE_TACC_CLIENT_SECRET_FILE = /etc/condor/connectors/tacc.se
 HTTP_API_CONNECTOR_SITE_TACC_AUTHORIZATION_URL = https://tacc.tapis.io/v3/oauth2/authorize
 HTTP_API_CONNECTOR_SITE_TACC_TOKEN_URL = https://tacc.tapis.io/v3/oauth2/tokens
 HTTP_API_CONNECTOR_SITE_TACC_TOKEN_FORMAT = tapis
-HTTP_API_CONNECTOR_SITE_TACC_TRANSFER = direct
+HTTP_API_CONNECTOR_SITE_TACC_CREDD = true
 HTTP_API_CONNECTOR_SITE_TACC_GROUPS = *
 ```
 
-- `TRANSFER = direct` stores the access token (only) in the credd, under
-  `webapi-site-tacc`; `tapis_gahp` reads it from there.
+Or in the server's admin pages, **Connectors**: **Site-defined**, name
+`tacc`, the two endpoints under **Set the endpoints myself**, **Token
+responses: Tapis v3**, and **Users may keep their token in the credd**.
+
+- `CREDD = true` lets users store the access token (only) in the credd,
+  under `webapi-site-tacc`; `tapis_gahp` reads it from there.
 - The server keeps the token fresh until `HTTP_API_CONNECTOR_CREDD_KEEPALIVE`
   (default 7 days) after the user last stored it. Each **Launch** stores
   it again. Raise the keepalive if pilots wait in Slurm's queue longer.
