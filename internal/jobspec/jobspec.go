@@ -96,6 +96,10 @@ type Spec struct {
 	// htcondor-tapis setup --from SetupFrom --root SetupRoot does
 	// (TapisSetupFrom, TapisSetupRoot).
 	SetupFrom, SetupRoot string
+	// Fork runs the job on the system's host without the batch scheduler
+	// (TapisJobType = "FORK"), as Tapis's FORK jobs do: a short command
+	// on a login node, charged to no allocation.
+	Fork bool
 
 	// PrivateInputs are the remote paths of input files only their owner
 	// can read on the access point (FindPrivateInputs). An upload to Tapis
@@ -287,6 +291,13 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	s.SetupRoot = strings.TrimSpace(str(ad, "TapisSetupRoot"))
 	if s.SetupFrom != "" && !tapisID.MatchString(s.SetupFrom) {
 		return nil, fmt.Errorf("TapisSetupFrom %q is not a Tapis system id", s.SetupFrom)
+	}
+	switch jt := strings.ToUpper(strings.TrimSpace(str(ad, "TapisJobType"))); jt {
+	case "", "BATCH":
+	case "FORK":
+		s.Fork = true
+	default:
+		return nil, fmt.Errorf("TapisJobType %q is not BATCH or FORK", jt)
 	}
 	if s.SetupRoot != "" && (!path.IsAbs(s.SetupRoot) || strings.ContainsAny(s.SetupRoot, "\x00\n")) {
 		return nil, fmt.Errorf("TapisSetupRoot must be an absolute path (your $SCRATCH), got %q", s.SetupRoot)

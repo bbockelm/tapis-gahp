@@ -583,11 +583,13 @@ type ParameterSet struct {
 
 // SubmitRequest is the body of POST /v3/jobs/submit.
 type SubmitRequest struct {
-	Name                   string         `json:"name"`
-	AppID                  string         `json:"appId"`
-	AppVersion             string         `json:"appVersion"`
-	Description            string         `json:"description,omitempty"`
-	ExecSystemID           string         `json:"execSystemId,omitempty"`
+	Name         string `json:"name"`
+	AppID        string `json:"appId"`
+	AppVersion   string `json:"appVersion"`
+	Description  string `json:"description,omitempty"`
+	ExecSystemID string `json:"execSystemId,omitempty"`
+	// JobType is FORK or BATCH; empty takes the app's.
+	JobType                string         `json:"jobType,omitempty"`
 	ExecSystemExecDir      string         `json:"execSystemExecDir,omitempty"`
 	ExecSystemInputDir     string         `json:"execSystemInputDir,omitempty"`
 	ExecSystemOutputDir    string         `json:"execSystemOutputDir,omitempty"`

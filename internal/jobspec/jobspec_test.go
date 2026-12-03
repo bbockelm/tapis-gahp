@@ -80,10 +80,24 @@ func TestParseRejects(t *testing.T) {
 		`[Cmd = "/bin/x"; Iwd = "/x"; TransferOutput = "/etc/passwd"]`,
 		`[Cmd = "/bin/x"; Iwd = "/x"; TapisSetupFrom = "../systems"]`,
 		`[Cmd = "/bin/x"; Iwd = "/x"; TapisSetupRoot = "scratch/alice"]`,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TapisJobType = "INTERACTIVE"]`,
 	} {
 		a, _ := classad.Parse(ad)
 		if _, err := Parse(a); err == nil {
 			t.Errorf("accepted %s", ad)
+		}
+	}
+}
+
+func TestJobType(t *testing.T) {
+	for ad, fork := range map[string]bool{
+		`[Cmd = "/bin/x"; Iwd = "/x"]`:                         false,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TapisJobType = "BATCH"]`: false,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TapisJobType = "FORK"]`:  true,
+		`[Cmd = "/bin/x"; Iwd = "/x"; TapisJobType = " fork"]`: true,
+	} {
+		if s := mustParse(t, ad); s.Fork != fork {
+			t.Errorf("%s: Fork = %v", ad, s.Fork)
 		}
 	}
 }
