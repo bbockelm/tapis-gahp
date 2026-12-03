@@ -102,7 +102,7 @@ jobs:
           check-latest: true
           go-version-file: .go-version
 
-      - name: Test the bundle and the pilot
+      - name: Test the bundle and the glidein
         run: go test -count=1 ./siteapp/ ./annex/
 
       # The API server takes the app's id from the file name, so the zip

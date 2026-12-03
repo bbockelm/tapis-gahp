@@ -1,4 +1,4 @@
-# GlideinWMS pilots at TACC
+# GlideinWMS glideins at TACC
 
 This sets up a GlideinWMS factory entry and a frontend whose glideins run on
 a TACC machine through Tapis. Every piece is HTCondor and GlideinWMS as
@@ -7,7 +7,7 @@ released, plus `tapis_gahp`.
 **What was tested.** `make e2e-glideinwms` (`test/glideinwms`) runs this
 design end to end with GlideinWMS 3.10.19, HTCondor 24.0 and HTCondor-CE
 24.0 from OSG 24. A user job in the VO pool makes the frontend ask for a
-glidein. The factory submits a pilot to the CE, and the CE's route hands it
+glidein. The factory submits a glidein to the CE, and the CE's route hands it
 to `tapis_gahp`. minitapis runs it as a local process. The glidein joins the
 pool, runs the user job, and the output comes back. The configuration
 blocks below are copied from that test's files, with the values to change
@@ -65,7 +65,7 @@ does not need to be at TACC.
 | **VO user** | an ordinary vanilla job |
 
 The CE operator and the TACC-side identity are usually the same person,
-using two accounts: root, and the account the mapfile maps pilots to. The
+using two accounts: root, and the account the mapfile maps glideins to. The
 TACC account behind it owns the allocation that glideins are charged to.
 
 ## 1. The CE
@@ -79,7 +79,7 @@ that the factory trusts (`/etc/grid-security/hostcert.pem`), as for any CE.
 
 ### The local account and its Tapis identity (TACC-side identity)
 
-Create a local user for the pilots (`tapisuser` below). As that user, follow
+Create a local user for the glideins (`tapisuser` below). As that user, follow
 [tacc.md](tacc.md) steps 1 and 2 with the TACC account that holds the
 allocation:
 
@@ -111,7 +111,7 @@ SCITOKENS /^https:\/\/issuer,vofrontend$/ tapisuser
 ```
 
 For TACC, use your VO's token issuer and the subject of the frontend's
-pilot token. The token's audience must be the CE, `<ce host>:9619`.
+glidein token. The token's audience must be the CE, `<ce host>:9619`.
 
 ### The route (CE operator)
 
@@ -363,14 +363,14 @@ start until it exits, whether or not it runs jobs.
 
 ## Troubleshooting
 
-Follow the pilot along the path and stop at the first link that is broken.
+Follow the glidein along the path and stop at the first link that is broken.
 
 | Symptom | Look at | Cause seen in the test |
 |---|---|---|
 | The frontend's group log shows `Sent 0 of 1 ad` to its own pool | `/var/log/gwms-frontend/group_*/*.err.log` | no IDTOKEN for its own pool |
 | `reconfig_frontend` says `DN not defined` | its output | a collector or schedd without `DN` |
 | The entry log shows `condor_submit: unknown host <name>` | `/var/log/gwms-factory/server/entry_*/*.err.log` | the factory schedd's name has no `@` |
-| The pilot stays idle at the factory, and the CGAHP log shows `Error locating schedd` | `/tmp/CGAHPWorkerLog.<factory user>` | `gatekeeper` is not the CE's full host name |
+| The glidein stays idle at the factory, and the CGAHP log shows `Error locating schedd` | `/tmp/CGAHPWorkerLog.<factory user>` | `gatekeeper` is not the CE's full host name |
 | The routed job is held | `condor_ce_q -af HoldReason`; `/var/log/condor-ce/GridmanagerLog.<user>` | The hold reason; with `GRIDMANAGER_DEBUG = D_FULLDEBUG`, the gridmanager log also has the GAHP's warnings (an unwritable `TAPIS_GAHP_LOG` among them) |
 | Tapis rejects the job | `TapisGahpLog`; run `htcondor-tapis verify` as the mapped user | credential, system, app or queue |
 | The glidein runs but never joins: `security policy is invalid` in its StartdLog | the glidein's logs, returned to `/var/log/gwms-factory/client/.../job.*.err` | the token was readable by others (fixed in `tapis_gahp`: private inputs stay private) |
@@ -386,7 +386,7 @@ running.
 - Outbound access from Stampede3 compute nodes to the factory, the frontend
   and the VO pool. The table above lists the connections a glidein makes;
   the probe tests them.
-- TACC's policy on pilot jobs and on one account running jobs for a VO.
+- TACC's policy on glidein jobs and on one account running jobs for a VO.
   Ask TACC before you begin.
 - Whole-node requests from a CE route (`xcount = 48`). Only two cores were
   tried, against minitapis.

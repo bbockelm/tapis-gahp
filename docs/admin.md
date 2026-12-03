@@ -418,7 +418,7 @@ JOB_ROUTER_ROUTE_Tapis @=jrt
 
 As that account, `htcondor-tapis login`, `setup` and `verify` prepare the
 credential, system and app; give `verify` the CE's configuration with
-`CONDOR_CONFIG=/etc/condor-ce/condor_config`. The CE passes the pilot's
+`CONDOR_CONFIG=/etc/condor-ce/condor_config`. The CE passes the glidein's
 `xcount` on as cores on one node.
 
 Many GAHPs may submit to the same tenant. Each job carries the

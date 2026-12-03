@@ -77,18 +77,18 @@ func TestBundleContents(t *testing.T) {
 		names = append(names, n)
 	}
 	slices.Sort(names)
-	want := []string{"app.yaml", "web/app.js", "web/index.html", "web/pilot.sh", "web/probe.sh", "web/styles.css"}
+	want := []string{"app.yaml", "web/app.js", "web/glidein.sh", "web/index.html", "web/probe.sh", "web/styles.css"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("entries %v, want %v", names, want)
 	}
 
-	// The pilot is annex/pilot.sh, executable.
-	pilot, err := os.ReadFile(filepath.Join(testenv.ModuleRoot(), "annex", "pilot.sh"))
+	// The glidein is annex/glidein.sh, executable.
+	glidein, err := os.ReadFile(filepath.Join(testenv.ModuleRoot(), "annex", "glidein.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if content(t, files["web/pilot.sh"]) != string(pilot) || files["web/pilot.sh"].Mode().Perm() != 0o755 {
-		t.Errorf("web/pilot.sh is not annex/pilot.sh, mode 0755 (%v)", files["web/pilot.sh"].Mode())
+	if content(t, files["web/glidein.sh"]) != string(glidein) || files["web/glidein.sh"].Mode().Perm() != 0o755 {
+		t.Errorf("web/glidein.sh is not annex/glidein.sh, mode 0755 (%v)", files["web/glidein.sh"].Mode())
 	}
 	probe, err := os.ReadFile(filepath.Join(testenv.ModuleRoot(), "annex", "probe.sh"))
 	if err != nil {
@@ -131,8 +131,8 @@ func TestBundleContents(t *testing.T) {
 			t.Errorf("%s loads something from another origin", name)
 		}
 	}
-	if !strings.Contains(js, "fetch('pilot.sh'") {
-		t.Error("app.js does not fetch pilot.sh by relative URL")
+	if !strings.Contains(js, "fetch('glidein.sh'") {
+		t.Error("app.js does not fetch glidein.sh by relative URL")
 	}
 }
 
@@ -194,7 +194,7 @@ func nodeOrSkip(t *testing.T) string {
 // advertises as its schedd's CollectorHost.
 const apCollectors = "cm.example.edu ap.example.edu:9618?sock=ap_collector"
 
-// submitFile has app.js build the pilot's submit file.
+// submitFile has app.js build the glidein's submit file.
 func submitFile(t *testing.T, form map[string]any) string {
 	t.Helper()
 	return submitFileFor(t, form, apCollectors)
@@ -234,7 +234,7 @@ func blahAd(t *testing.T, job *classad.ClassAd) *classad.ClassAd {
 }
 
 // The submit file the app writes is one the access point accepts, and
-// reaches tapis_gahp and the pilot as intended.
+// reaches tapis_gahp and the glidein as intended.
 func TestSubmitFileContract(t *testing.T) {
 	form := map[string]any{"scratch": "/scratch/01234/alice", "project": "TG-ABC123", "queue": "skx", "nodes": 2, "hours": 4,
 		"idle": 10, "tenant": "https://tacc.tapis.io", "from": "stampede3-tapis", "cores": 48, "annex": "tacc-alice",
@@ -265,7 +265,7 @@ func TestSubmitFileContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The annex collector, found in the schedd's collectors, is both
-	// where the schedd is looked up and the CCB: the pilot's token is
+	// where the schedd is looked up and the CCB: the glidein's token is
 	// accepted there.
 	const annexCollector = "ap.example.edu:9618?sock=ap_collector"
 	wantArgs := []string{"--schedd", "ap.example.edu", "--pool", annexCollector, "--owner", "alice",
@@ -281,25 +281,25 @@ func TestSubmitFileContract(t *testing.T) {
 	for _, o := range spec.Outputs {
 		outputs = append(outputs, o.Remote)
 	}
-	if spec.Executable != "pilot.sh" || !slices.Contains(inputs, "idtoken") || !slices.Contains(outputs, "pilot-logs.tar.gz") ||
+	if spec.Executable != "glidein.sh" || !slices.Contains(inputs, "idtoken") || !slices.Contains(outputs, "glidein-logs.tar.gz") ||
 		spec.CoresPerNode != 48 || spec.MaxMinutes != 240 || spec.Project != "TG-ABC123" ||
 		spec.BaseURL != "https://tacc.tapis.io" || spec.CreddService != "webapi-site-tacc" ||
 		spec.SetupFrom != "stampede3-tapis" || spec.SetupRoot != "/scratch/01234/alice" {
 		t.Errorf("spec %+v (inputs %v, outputs %v)", spec, inputs, outputs)
 	}
 
-	// The pilot takes those arguments.
+	// The glidein takes those arguments.
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "idtoken"), []byte("h.p.s\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := append([]string{filepath.Join(testenv.ModuleRoot(), "annex", "pilot.sh")}, spec.Args...)
+	args := append([]string{filepath.Join(testenv.ModuleRoot(), "annex", "glidein.sh")}, spec.Args...)
 	args = append(args, "--dry-run", filepath.Join(dir, "out"), "--tarball-url", "https://example.org/condor.tar.gz")
 	cmd := exec.Command("bash", args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("pilot.sh %q: %v\n%s", spec.Args, err, out)
+		t.Fatalf("glidein.sh %q: %v\n%s", spec.Args, err, out)
 	}
 
 	// The tapis grid type, and the options that add arguments. A CCB
@@ -330,8 +330,8 @@ func TestSubmitFileContract(t *testing.T) {
 		t.Errorf("arguments %q", spec.Args)
 	}
 
-	// A schedd with no annex collector: the pilot gets its collectors,
-	// comma-separated, and no --ccb (pilot.sh defaults it to --pool).
+	// A schedd with no annex collector: the glidein gets its collectors,
+	// comma-separated, and no --ccb (glidein.sh defaults it to --pool).
 	form["ccb"] = ""
 	text = submitFileFor(t, form, "cm1.example.edu, cm2.example.edu")
 	if sf, err = htcondor.ParseSubmitFile(strings.NewReader(text)); err != nil {
@@ -444,7 +444,7 @@ func TestProbeOutputContract(t *testing.T) {
 	}
 }
 
-// The lookup job is a FORK job that sets up the account like a pilot
+// The lookup job is a FORK job that sets up the account like a glidein
 // does, and names no root unless one is filled in.
 func TestProbeSubmitContract(t *testing.T) {
 	f := map[string]any{"tenant": "https://tacc.tapis.io", "from": "stampede3-tapis", "scratch": "", "gridtype": false}
@@ -461,7 +461,7 @@ func TestProbeSubmitContract(t *testing.T) {
 		t.Errorf("no TapisAnnexProbe marker:\n%s", job)
 	}
 	if b, _ := job.EvaluateAttrBool("TapisAnnex"); b {
-		t.Errorf("the lookup would be listed as a pilot:\n%s", job)
+		t.Errorf("the lookup would be listed as a glidein:\n%s", job)
 	}
 	spec, err := jobspec.Parse(blahAd(t, job))
 	if err != nil {

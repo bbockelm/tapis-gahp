@@ -114,7 +114,7 @@ access point needs no Tapis attributes in the submit file.
 The gridmanager copies `RequestMemory` and `GPUNumber` but not
 `RequestCpus`, so a job sets `+remote_RequestCpus`. As in the blahp,
 `NodeNumber` counts cores in all (`sbatch -n`), not nodes; an HTCondor-CE
-route sets it and `SMPGranularity` to a pilot's `xcount`.
+route sets it and `SMPGranularity` to a glidein's `xcount`.
 
 ## Identity, restarts and repeated submits
 
