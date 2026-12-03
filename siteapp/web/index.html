@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Stampede3 Annex</title>
+    <title>TACC Annex</title>
     <!--
       No <base> tag: the access point injects one, and
       window.__HTCONDOR_APP__, when it serves this file. Relative URLs
@@ -15,9 +15,9 @@
   <body>
     <main>
       <header>
-        <h1>Stampede3 Annex</h1>
+        <h1>TACC Annex</h1>
         <p class="lede">
-          Run your jobs from this access point on TACC's Stampede3, paid from your own allocation.
+          Run your jobs from this access point on TACC's Stampede3 or Vista, paid from your own allocation.
           Each Execution Point you launch joins this access point for your jobs only, and leaves when it
           has been idle for a while or its time is up.
         </p>
@@ -48,13 +48,18 @@
       <section aria-labelledby="h-setup">
         <h2 id="h-setup">2. Where to run</h2>
         <form id="form" novalidate>
-          <div class="grid">
+          <div class="grid" id="main-grid">
+            <label>
+              Cluster
+              <select id="cluster" name="cluster"></select>
+              <small id="cluster-hint"></small>
+            </label>
             <label id="scratch-field">
-              Your <code>$SCRATCH</code> on Stampede3
+              Your <code>$SCRATCH</code> on <span class="cluster-name">Stampede3</span>
               <input id="scratch" name="scratch" placeholder="/scratch/01234/username" autocomplete="off" />
               <small id="scratch-hint">Read from your account once TACC is connected; your first launch makes your Tapis system there.</small>
             </label>
-            <label>
+            <label id="project-field">
               Allocation (charge code)
               <select id="project-choice" hidden></select>
               <input id="project" name="project" placeholder="TG-ABC123456" autocomplete="off" />
@@ -91,7 +96,7 @@
               </label>
               <label>
                 System to copy
-                <input id="from" name="from" value="stampede3-tapis" autocomplete="off" />
+                <input id="from" name="from" placeholder="stampede3-tapis" autocomplete="off" />
               </label>
               <label>
                 Cores per node
@@ -143,6 +148,7 @@
             <tr>
               <th>Job</th>
               <th>Annex</th>
+              <th>Cluster</th>
               <th>Queue</th>
               <th>Submitted</th>
               <th>Status</th>

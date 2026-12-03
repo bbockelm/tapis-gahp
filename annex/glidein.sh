@@ -253,6 +253,12 @@ EOF
 
     {
         echo "# Resources and run time of this node."
+        # NVIDIA GPUs, found as HTCondor's annex finds them when asked for
+        # (Vista's gh nodes have one).
+        local gpus=${TAPIS_ANNEX_NVIDIA_DEVICES:-/dev/nvidia[0-9]*}
+        if compgen -G "$gpus" >/dev/null; then
+            echo "use feature:GPUs"
+        fi
         [ -z "$CPUS" ] || echo "NUM_CPUS = $CPUS"
         [ -z "$MEMORY_MB" ] || echo "MEMORY = $MEMORY_MB"
         if [ -n "$SHUTDOWN_AT" ]; then

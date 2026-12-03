@@ -253,7 +253,7 @@ func TestSubmitFileContract(t *testing.T) {
 		return s
 	}
 	if u, _ := job.EvaluateAttrInt("JobUniverse"); u != 9 || str("GridResource") != "batch tapis" || str("BatchQueue") != "skx" ||
-		str("BatchProject") != "TG-ABC123" || str("TapisAnnexName") != "tacc-alice" {
+		str("BatchProject") != "TG-ABC123" || str("TapisAnnexName") != "tacc-alice" || str("TapisAnnexCluster") != "stampede3" {
 		t.Errorf("job ad:\n%s", job)
 	}
 	if b, _ := job.EvaluateAttrBool("TapisAnnex"); !b {
@@ -450,7 +450,7 @@ func TestProbeOutputContract(t *testing.T) {
 // The lookup job is a FORK job that sets up the account like a glidein
 // does, and names no root unless one is filled in.
 func TestProbeSubmitContract(t *testing.T) {
-	f := map[string]any{"tenant": "https://tacc.tapis.io", "from": "stampede3-tapis", "scratch": "", "gridtype": false}
+	f := map[string]any{"cluster": "vista", "tenant": "https://tacc.tapis.io", "from": "vista-tapis", "scratch": "", "gridtype": false}
 	text := appCall(t, "buildProbeSubmit", f, "webapi-site-tacc")
 	sf, err := htcondor.ParseSubmitFile(strings.NewReader(text))
 	if err != nil {
@@ -470,7 +470,10 @@ func TestProbeSubmitContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !spec.Fork || spec.SetupFrom != "stampede3-tapis" || spec.SetupRoot != "" || spec.CreddService != "webapi-site-tacc" ||
+	if s, _ := job.EvaluateAttrString("TapisAnnexCluster"); s != "vista" {
+		t.Errorf("TapisAnnexCluster %q", s)
+	}
+	if !spec.Fork || spec.SetupFrom != "vista-tapis" || spec.SetupRoot != "" || spec.CreddService != "webapi-site-tacc" ||
 		spec.BaseURL != "https://tacc.tapis.io" || spec.Executable != "probe.sh" {
 		t.Errorf("spec %+v", spec)
 	}
@@ -593,7 +596,16 @@ func TestGlideinError(t *testing.T) {
 // The test job runs only on the user's annex, and its script reports
 // where it ran and the slot it had.
 func TestTestJobContract(t *testing.T) {
-	text := appCall(t, "buildTestSubmit", "tacc-alice")
+	for _, cl := range []struct{ id, arch string }{{"stampede3", "X86_64"}, {"vista", "aarch64"}} {
+		t.Run(cl.id, func(t *testing.T) { testJobFor(t, cl.id, cl.arch) })
+	}
+	testScriptReports(t)
+}
+
+// testJobFor checks the test job for one cluster: it asks for that
+// cluster's Arch, and not the access point's own as submit would.
+func testJobFor(t *testing.T, cluster, arch string) {
+	text := appCall(t, "buildTestSubmit", "tacc-alice", cluster)
 	sf, err := htcondor.ParseSubmitFile(strings.NewReader(text))
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
@@ -611,6 +623,9 @@ func TestTestJobContract(t *testing.T) {
 	if s, _ := job.EvaluateAttrString("TargetAnnexName"); s != "tacc-alice" {
 		t.Errorf("TargetAnnexName %q", s)
 	}
+	if s, _ := job.EvaluateAttrString("TapisAnnexCluster"); s != cluster {
+		t.Errorf("TapisAnnexCluster %q", s)
+	}
 	if u, _ := job.EvaluateAttrInt("JobUniverse"); u != 5 {
 		t.Errorf("JobUniverse %d", u)
 	}
@@ -618,29 +633,32 @@ func TestTestJobContract(t *testing.T) {
 	if !ok {
 		t.Fatalf("no Requirements:\n%s", job)
 	}
-	// Submit's default Arch and OpSys are those of the host the test runs
-	// on; the slot takes them.
-	host := func(attr string) string {
-		if m := regexp.MustCompile(`TARGET\.` + attr + ` == ("[^"]*")`).FindStringSubmatch(req.String()); m != nil {
-			return m[1]
-		}
-		return `"unused"`
+	// Submit's default OpSys is that of the host the test runs on; the
+	// slot takes it.
+	opsys := `"unused"`
+	if m := regexp.MustCompile(`TARGET\.OpSys == ("[^"]*")`).FindStringSubmatch(req.String()); m != nil {
+		opsys = m[1]
 	}
-	for _, c := range []struct {
-		annex string
-		want  bool
-	}{{`"tacc-alice"`, true}, {`"tacc-bob"`, false}, {"undefined", false}} {
-		m, err := classad.Parse(`[AnnexName = ` + c.annex + `; Arch = ` + host("Arch") + `; OpSys = ` + host("OpSys") + `;
-			Disk = 100000000; Memory = 190000; Cpus = 48; HasFileTransfer = true; FileSystemDomain = "stampede3";
-			CondorVersion = "$CondorVersion: 25.12.0 2026-01-01 $"]`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, _ := job.EvaluateExprWithTarget(req, m).BoolValue(); got != c.want {
-			t.Errorf("AnnexName %s: Requirements %v, want %v (%s)", c.annex, got, c.want, req)
+	for _, slotArch := range []string{"X86_64", "aarch64"} {
+		for _, c := range []struct {
+			annex string
+			want  bool
+		}{{`"tacc-alice"`, slotArch == arch}, {`"tacc-bob"`, false}, {"undefined", false}} {
+			m, err := classad.Parse(`[AnnexName = ` + c.annex + `; Arch = "` + slotArch + `"; OpSys = ` + opsys + `;
+				Disk = 100000000; Memory = 190000; Cpus = 48; HasFileTransfer = true; FileSystemDomain = "tacc";
+				CondorVersion = "$CondorVersion: 25.12.0 2026-01-01 $"]`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := job.EvaluateExprWithTarget(req, m).BoolValue(); got != c.want {
+				t.Errorf("AnnexName %s, Arch %s: Requirements %v, want %v (%s)", c.annex, slotArch, got, c.want, req)
+			}
 		}
 	}
+}
 
+// testScriptReports runs the test job's script against a machine ad.
+func testScriptReports(t *testing.T) {
 	// The script.
 	script := appCall(t, "testScript")
 	dir := t.TempDir()
@@ -654,7 +672,7 @@ func TestTestJobContract(t *testing.T) {
 		}
 	}
 	ad := filepath.Join(dir, ".machine.ad")
-	if err := os.WriteFile(ad, []byte("AnnexName = \"tacc-alice\"\nCpus = 1\nMemory = 128\nName = \"slot1_1@c123\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(ad, []byte("AnnexName = \"tacc-alice\"\nArch = \"aarch64\"\nCpus = 1\nGPUs = 1\nMemory = 128\nName = \"slot1_1@c123\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("/bin/sh", path)
@@ -663,12 +681,68 @@ func TestTestJobContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"Ran on ", "cores.", `AnnexName = "tacc-alice"`, "Cpus = 1", "Memory = 128"} {
+	for _, want := range []string{"Ran on ", "cores.", `AnnexName = "tacc-alice"`, `Arch = "aarch64"`, "Cpus = 1", "GPUs = 1", "Memory = 128"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
 	if strings.Contains(string(out), "slot1_1") {
 		t.Errorf("output has more of the machine ad than asked:\n%s", out)
+	}
+}
+
+// Each cluster copies a public system the shapes accept, and its queues
+// are within Tapis's limits for it (2026-12-03).
+func TestClusters(t *testing.T) {
+	var clusters []struct {
+		ID, Name, From, Arch, Queue string
+		Queues                      []struct {
+			Name               string
+			Cores, Hours, Jobs int
+		}
+	}
+	if err := json.Unmarshal([]byte(appCall(t, "clusters")), &clusters); err != nil {
+		t.Fatal(err)
+	}
+	limits := map[string]struct{ cores, minutes, jobs int }{
+		"skx": {48, 1440, 20}, "skx-dev": {48, 120, 3}, "icx": {80, 1440, 20}, "spr": {112, 1440, 36}, "pvc": {96, 2880, 4},
+		"gh": {72, 2880, 20}, "gh-dev": {16, 120, 60}, "gg": {144, 2880, 20},
+	}
+	ids := map[string]bool{}
+	for _, c := range clusters {
+		ids[c.ID] = true
+		if c.From != c.ID+"-tapis" || c.Name == "" || (c.Arch != "X86_64" && c.Arch != "aarch64") {
+			t.Errorf("cluster %+v", c)
+		}
+		def := false
+		for _, q := range c.Queues {
+			def = def || q.Name == c.Queue
+			l, ok := limits[q.Name]
+			if !ok || q.Cores < 1 || q.Cores > l.cores || q.Hours < 1 || q.Hours*60 > l.minutes || q.Jobs < 1 || q.Jobs > l.jobs {
+				t.Errorf("%s queue %+v, Tapis's limits %+v", c.ID, q, l)
+			}
+		}
+		if !def {
+			t.Errorf("%s: default queue %q is not among its queues", c.ID, c.Queue)
+		}
+	}
+	if !ids["stampede3"] || !ids["vista"] {
+		t.Errorf("clusters %v", ids)
+	}
+}
+
+// What a browser stored before there was a choice of cluster is
+// Stampede3's, without the "from" every save wrote.
+func TestClusterValues(t *testing.T) {
+	old := map[string]any{"scratch": "/scratch/1/alice", "project": "TG-1", "queue": "skx", "from": "stampede3-tapis", "nodes": "2"}
+	if got := appCall(t, "clusterValues", old, "stampede3"); got != `{"scratch":"/scratch/1/alice","project":"TG-1","queue":"skx","from":""}` {
+		t.Errorf("stampede3: %s", got)
+	}
+	if got := appCall(t, "clusterValues", old, "vista"); got != `{}` {
+		t.Errorf("vista: %s", got)
+	}
+	saved := map[string]any{"scratch": "/old", "clusters": map[string]any{"stampede3": map[string]any{"scratch": "/new"}}}
+	if got := appCall(t, "clusterValues", saved, "stampede3"); got != `{"scratch":"/new"}` {
+		t.Errorf("stored per cluster: %s", got)
 	}
 }

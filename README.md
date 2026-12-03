@@ -82,8 +82,8 @@ own web pages.
 - [docs/tacc.md](docs/tacc.md): from nothing to a job on Stampede3.
 - [docs/glideinwms.md](docs/glideinwms.md): GlideinWMS glideins at TACC,
   through an HTCondor-CE.
-- [docs/annex.md](docs/annex.md): the Stampede3 Annex site app: a user
-  adds Stampede3 nodes to an access point for their own jobs, from the
+- [docs/annex.md](docs/annex.md): the TACC Annex site app: a user
+  adds Stampede3 or Vista nodes to an access point for their own jobs, from the
   HTCondor API server's web pages.
 - [DESIGN.md](DESIGN.md): how it works, and what is done and not done.
 

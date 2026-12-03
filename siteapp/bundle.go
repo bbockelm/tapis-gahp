@@ -1,4 +1,4 @@
-// Package siteapp builds the Stampede3 Annex site app bundle for the
+// Package siteapp builds the TACC Annex site app bundle for the
 // HTCondor API server: a zip holding app.yaml and web/ (index.html,
 // app.js, styles.css, and annex/glidein.sh and annex/probe.sh as
 // web/glidein.sh and web/probe.sh).

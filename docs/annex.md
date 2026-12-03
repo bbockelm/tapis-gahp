@@ -1,8 +1,16 @@
-# Stampede3 annex
+# TACC annex
 
-The Stampede3 Annex site app lets a user of an access point (AP) add TACC
-Stampede3 nodes to that AP for their own jobs, from a browser, paid from
-their own TACC allocation. No operator work per user.
+The TACC Annex site app lets a user of an access point (AP) add nodes of
+TACC's Stampede3 or Vista to that AP for their own jobs, from a browser,
+paid from their own TACC allocation. No operator work per user.
+
+| Cluster | Tapis system copied | Nodes | Queues offered |
+|---|---|---|---|
+| Stampede3 | `stampede3-tapis` | x86_64 | skx, skx-dev, icx, spr, pvc |
+| Vista | `vista-tapis` | Arm (`aarch64`); gh nodes have an NVIDIA GPU | gh, gh-dev, gg |
+
+Queue limits (hours, nodes at once, cores asked of Slurm) are those of the
+Tapis system, which Tapis enforces.
 
 ## How it works
 
@@ -12,12 +20,12 @@ their own TACC allocation. No operator work per user.
    fresh.
 2. **Launch** submits one grid-universe job per node, as the user:
    `grid_resource = batch tapis`, `+remote_TapisCreddService =
-   "webapi-site-tacc"`, `+remote_TapisSetupFrom = "stampede3-tapis"`,
-   `+TapisAnnex = true`. The executable is `glidein.sh`, from the app's bundle. The input
+   "webapi-site-tacc"`, `+remote_TapisSetupFrom = "<cluster>-tapis"`,
+   `+TapisAnnex = true`, `+TapisAnnexCluster = "<cluster>"`. The executable is `glidein.sh`, from the app's bundle. The input
    upload asks the server to mint an HTCondor IDTOKEN for the user into the
    job's sandbox (`htcondor_idtoken`).
 3. On the first job, `tapis_gahp` makes the user's Tapis execution system
-   (`stampede3-<tapis user>`), their TMS SSH key, and the runner app
+   on that cluster (`<cluster>-<tapis user>`), their TMS SSH key, and the runner app
    ([admin.md, Setup at submit](admin.md#setup-at-submit)). It then
    submits the Slurm job through Tapis.
 4. On the compute node, `glidein.sh` downloads an HTCondor tarball and starts
@@ -147,7 +155,7 @@ the run. The token's identity is `<user>@UID_DOMAIN`, signed with
   one. Without the feature, the app uses all of the schedd's collectors.
   A user can give another collector under Advanced (**CCB / annex
   collector**).
-- Network: Stampede3 compute nodes connect out to the collector (CCB) and
+- Network: TACC compute nodes connect out to the collector (CCB) and
   the schedd, so those ports (9618 with shared port) must be open to
   TACC's address ranges. The schedd reaches the startd through CCB.
 - `IDTOKENS` authenticates both sides: the glidein sends its claim ids only
@@ -168,16 +176,18 @@ submits `grid_resource = tapis https://tacc.tapis.io` instead.
 
 ## Users
 
-1. **Log in to Stampede3 over SSH once** (with MFA). TACC's key service
-   can make the key Tapis uses only for an account that exists there.
+1. **Log in to each cluster you use over SSH once** (with MFA). TACC's key
+   service can make the key Tapis uses only for an account that exists
+   there.
 2. In the app, **Connect TACC** opens TACC's page in a new window; approve
    it, then come back. **Store token** puts a short-lived token in the
    AP's credential store; **Launch** does it too.
-3. The app then looks up your account, in about a minute: a job on a
-   Stampede3 login node (a Tapis FORK job, outside Slurm, so nothing is
+3. Choose the **Cluster**. The app looks up your account there, in about a
+   minute: a job on a login node (a Tapis FORK job, outside Slurm, so nothing is
    charged) reports your `$SCRATCH` and, from `taccinfo`, your
    allocations with their balances. **Look up my allocations again**
-   repeats it.
+   repeats it. Each cluster has its own lookup, and its own remembered
+   values.
 4. Choose the allocation, queue, nodes and hours, and **Launch**. Each
    node is one glidein job. The form is remembered in this browser.
 
@@ -187,10 +197,11 @@ choose one, under **Advanced**.
 
 What follows:
 
-- The lookup makes your Tapis system `stampede3-<you>`, its SSH key
-  and the runner app, under `$SCRATCH`; later launches reuse them. It
-  also makes `stampede3-<you>-root`, rooted at `/`, which Tapis uses to
-  find `$SCRATCH` before your system exists.
+- The lookup makes your Tapis system on the cluster (`stampede3-<you>`,
+  `vista-<you>`) and its SSH key, under `$SCRATCH`, and the runner app
+  if you have none; later launches reuse them. It also makes
+  `<cluster>-<you>-root`, rooted at `/`, which Tapis uses to find
+  `$SCRATCH` before your system exists.
 - If the lookup fails, it says why under **Connect TACC**; the scratch and
   allocation fields can then be filled in by hand (`echo $SCRATCH` and
   `/usr/local/etc/taccinfo` on a login node).
@@ -199,11 +210,17 @@ What follows:
   does not offer them. With one allocation, leave the field blank and
   TACC charges it. With several, type the project name as `taccinfo`
   spells it.
-- The glidein waits in Stampede3's queue, then joins this AP. Your idle jobs
+- The glidein waits in the cluster's queue, then joins this AP. Your idle jobs
   that fit run on it, one node's cores and memory shared among them. Only
   your jobs run there.
-- **Run a test job** submits a one-core job that only your annex can
-  run. When a glidein takes it, the app shows where it ran and the slot
+- Vista's nodes are Arm: a job runs there only with Arm programs and
+  `requirements = (Arch == "aarch64")`. Without an `Arch` in its
+  requirements, submit asks for the AP's own architecture (`X86_64`), so
+  a job stays off the other cluster's nodes.
+- On a node with NVIDIA GPUs (Vista's gh queues) the glidein offers them:
+  `request_gpus = 1`.
+- **Run a test job** submits a one-core job that only your annex, on the
+  chosen cluster, can run. When a glidein takes it, the app shows where it ran and the slot
   it had, then removes it. Click again to cancel it.
 - A job can name the annex: `+TargetAnnexName = "tacc-<you>"`. With
   **Run only jobs that name this annex**, only such jobs run there.
@@ -218,9 +235,9 @@ What follows:
 | Status | Meaning |
 |---|---|
 | Setting up TACC and submitting | `tapis_gahp` is preparing your Tapis account or uploading the glidein |
-| In Stampede3's queue | waiting in Slurm |
-| Running on Stampede3 | the node is up; **Run a test job** checks that it takes jobs |
+| In <cluster>'s queue | waiting in Slurm |
+| Running on <cluster> | the node is up; **Run a test job** checks that it takes jobs |
 | Glidein failed (exit N): ... | the glidein stopped before or while running HTCondor; the message says why |
-| Stopped: `setting up Tapis for ... log in once over SSH ...` | your account does not exist on Stampede3 yet: log in over SSH once, remove the glidein, launch again |
+| Stopped: `setting up Tapis for ... log in once over SSH ...` | your account does not exist on that cluster yet: log in over SSH once, remove the glidein, launch again |
 | Stopped: `no Tapis credential in the credd ...` | **Store token** (or **Connect TACC** again), then launch again |
 | Stopped: `Tapis job failed: ...` | Slurm or Tapis refused the job: check the allocation and queue |

@@ -1,5 +1,5 @@
-// Stampede3 Annex: launch HTCondor glideins on TACC's Stampede3 through
-// tapis_gahp, from the access point's HTTP API.
+// TACC Annex: launch HTCondor glideins on TACC's clusters (Stampede3,
+// Vista) through tapis_gahp, from the access point's HTTP API.
 //
 // Plain JavaScript, no build step. The page is served at /site/<id>/ with
 // an injected <base href>, so files of this app (glidein.sh) are fetched by
@@ -24,20 +24,57 @@
   var LOG_FILE = 'glidein-logs.tar.gz';
   var MAX_NODES = 32;
 
-  // Stampede3's queues (TACC user guide): cores per node and the longest
-  // run, in hours.
-  var QUEUES = [
-    { name: 'skx', cores: 48, hours: 48, label: 'skx: Skylake, 48 cores' },
-    { name: 'skx-dev', cores: 48, hours: 2, label: 'skx-dev: Skylake, 48 cores, at most 2 hours, starts quickly' },
-    { name: 'icx', cores: 80, hours: 48, label: 'icx: Ice Lake, 80 cores' },
-    { name: 'spr', cores: 112, hours: 48, label: 'spr: Sapphire Rapids, 112 cores' },
-    { name: 'pvc', cores: 96, hours: 48, label: 'pvc: 96 cores and 4 Intel GPUs' },
+  // The clusters, each with the public Tapis system the user's own is
+  // copied from, and HTCondor's Arch for its nodes. Queue limits are
+  // those of that Tapis system, which Tapis enforces: cores is its
+  // maxCoresPerNode (the glidein takes the whole node whatever it asks
+  // for), hours its maxMinutes, and jobs its maxJobsPerUser, a cap on
+  // nodes since each node is one job.
+  var CLUSTERS = [
+    {
+      id: 'stampede3',
+      name: 'Stampede3',
+      from: 'stampede3-tapis',
+      arch: 'X86_64',
+      queue: 'skx',
+      queues: [
+        { name: 'skx', cores: 48, hours: 24, jobs: 20, label: 'skx: Skylake, 48 cores' },
+        { name: 'skx-dev', cores: 48, hours: 2, jobs: 3, label: 'skx-dev: Skylake, 48 cores, at most 2 hours, starts quickly' },
+        { name: 'icx', cores: 80, hours: 24, jobs: 20, label: 'icx: Ice Lake, 80 cores' },
+        { name: 'spr', cores: 112, hours: 24, jobs: 36, label: 'spr: Sapphire Rapids, 112 cores' },
+        { name: 'pvc', cores: 96, hours: 48, jobs: 4, label: 'pvc: 96 cores and 4 Intel GPUs' },
+      ],
+    },
+    {
+      id: 'vista',
+      name: 'Vista',
+      from: 'vista-tapis',
+      arch: 'aarch64',
+      queue: 'gh',
+      queues: [
+        { name: 'gh', cores: 72, hours: 48, jobs: 20, label: 'gh: Grace Hopper, 72 Arm cores and an NVIDIA GPU' },
+        { name: 'gh-dev', cores: 16, hours: 2, jobs: 60, label: 'gh-dev: Grace Hopper, at most 2 hours, starts quickly' },
+        { name: 'gg', cores: 144, hours: 48, jobs: 20, label: 'gg: Grace Grace, 144 Arm cores' },
+      ],
+    },
   ];
+  // Jobs from before there was a choice ran on Stampede3.
+  var FIRST_CLUSTER = 'stampede3';
 
-  var FIELDS = ['scratch', 'project', 'queue', 'nodes', 'hours', 'idle', 'tenant', 'from', 'cores', 'annex', 'ccb', 'tarball'];
+  function clusterOf(id) {
+    return (
+      CLUSTERS.filter(function (c) {
+        return c.id === (id || FIRST_CLUSTER);
+      })[0] || null
+    );
+  }
+
+  // Global fields, and fields each cluster keeps its own value of.
+  var FIELDS = ['nodes', 'idle', 'tenant', 'annex', 'ccb'];
+  var CLUSTER_FIELDS = ['scratch', 'project', 'queue', 'hours', 'from', 'cores', 'tarball'];
   var CHECKS = ['require-target', 'gridtype'];
 
-  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [], home: '', glideinErrors: {} };
+  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [], home: '', glideinErrors: {}, cluster: FIRST_CLUSTER, probing: {} };
 
   function $(id) {
     return document.getElementById(id);
@@ -148,13 +185,16 @@
 
   // ---- form memory (per browser; never required) ----
 
-  function loadForm() {
-    var saved = {};
+  function readStore() {
     try {
-      saved = JSON.parse(window.localStorage.getItem(STORE_KEY) || '{}') || {};
+      return JSON.parse(window.localStorage.getItem(STORE_KEY) || '{}') || {};
     } catch (e) {
-      saved = {};
+      return {};
     }
+  }
+
+  function loadForm() {
+    var saved = readStore();
     FIELDS.forEach(function (f) {
       if (typeof saved[f] === 'string' && saved[f] !== '') $(f).value = saved[f];
     });
@@ -164,21 +204,45 @@
     return saved;
   }
 
+  // A cluster's own stored values. Before there was a choice of cluster,
+  // they were stored with the others and were Stampede3's, and "from"
+  // was always stored, as its default.
+  function clusterValues(saved, id) {
+    if (saved.clusters && saved.clusters[id]) return saved.clusters[id];
+    var v = {};
+    if (id !== FIRST_CLUSTER) return v;
+    CLUSTER_FIELDS.forEach(function (f) {
+      if (typeof saved[f] === 'string') v[f] = saved[f];
+    });
+    if (v.from === clusterOf(FIRST_CLUSTER).from) v.from = '';
+    return v;
+  }
+
+  // Fills the cluster's own fields; the queue is chosen with the list.
+  function showClusterValues(v) {
+    CLUSTER_FIELDS.forEach(function (f) {
+      if (f !== 'queue') $(f).value = typeof v[f] === 'string' ? v[f] : '';
+    });
+    if (!$('hours').value) $('hours').value = '4';
+  }
+
   // Called on every edit, so a value is kept on top of what was stored
   // before: the access point and connector lists may not have loaded yet.
   function saveForm() {
-    var v = {};
-    try {
-      v = JSON.parse(window.localStorage.getItem(STORE_KEY) || '{}') || {};
-    } catch (e) {
-      v = {};
-    }
+    var v = readStore();
     FIELDS.forEach(function (f) {
       v[f] = $(f).value;
     });
     CHECKS.forEach(function (f) {
       v[f] = $(f).checked;
     });
+    var mine = {};
+    CLUSTER_FIELDS.forEach(function (f) {
+      mine[f] = $(f).value;
+    });
+    v.clusters = v.clusters || {};
+    v.clusters[state.cluster] = mine;
+    v.cluster = state.cluster;
     if ($('schedd').value) v.schedd = $('schedd').value;
     if (state.connector) v.connector = state.connector.id;
     try {
@@ -290,9 +354,11 @@
 
   // ---- your TACC account: $SCRATCH and allocations ----
   //
-  // probe.sh runs as a Tapis FORK job on a Stampede3 login node, outside
-  // Slurm, so it charges nothing. Submitting it also sets up the user's
-  // Tapis system, so the first launch afterwards needs nothing typed.
+  // probe.sh runs as a Tapis FORK job on a login node of the chosen
+  // cluster, outside Slurm, so it charges nothing. Submitting it also sets
+  // up the user's Tapis system there, so the first launch afterwards
+  // needs nothing typed. Each cluster has its own $SCRATCH, allocations
+  // and system.
 
   var ACCOUNT_KEY = 'tapis-annex.account.v1';
   var PROBE_MARKER = 'TapisAnnexProbe';
@@ -324,8 +390,9 @@
   }
 
   function buildProbeSubmit(f, service) {
+    var cl = clusterOf(f.cluster);
     var lines = [
-      '# Looks up your Stampede3 $SCRATCH and allocations, for the Stampede3 Annex site app.',
+      '# Looks up your ' + cl.name + ' $SCRATCH and allocations, for the TACC Annex site app.',
       '# A Tapis FORK job: it runs on a login node and charges no allocation.',
       'universe = grid',
       f.gridtype ? 'grid_resource = tapis ' + f.tenant : 'grid_resource = batch tapis',
@@ -341,27 +408,29 @@
       '+remote_TapisSetupFrom = ' + adString(f.from),
     ];
     if (f.scratch) lines.push('+remote_TapisSetupRoot = ' + adString(f.scratch));
-    lines.push('+' + PROBE_MARKER + ' = true', 'queue', '');
+    lines.push('+' + PROBE_MARKER + ' = true', '+TapisAnnexCluster = ' + adString(cl.id), 'queue', '');
     return lines.join('\n');
   }
 
-  function accountKey() {
-    return state.owner + ' ' + (state.connector ? state.connector.id : '');
+  // Before there was a choice of cluster, the key had none: Stampede3's.
+  function accountKey(cluster) {
+    var key = state.owner + ' ' + (state.connector ? state.connector.id : '');
+    return cluster === FIRST_CLUSTER ? key : key + ' ' + cluster;
   }
 
-  function loadAccount() {
+  function loadAccount(cluster) {
     try {
       var all = JSON.parse(window.localStorage.getItem(ACCOUNT_KEY) || '{}') || {};
-      return all[accountKey()] || null;
+      return all[accountKey(cluster)] || null;
     } catch (e) {
       return null;
     }
   }
 
-  function saveAccount(acc) {
+  function saveAccount(acc, cluster) {
     try {
       var all = JSON.parse(window.localStorage.getItem(ACCOUNT_KEY) || '{}') || {};
-      all[accountKey()] = acc;
+      all[accountKey(cluster)] = acc;
       window.localStorage.setItem(ACCOUNT_KEY, JSON.stringify(all));
     } catch (e) {
       /* private window or storage disabled: looked up again next time */
@@ -379,13 +448,26 @@
     return a.name + (parts.length ? ' — ' + parts.join(', ') : '');
   }
 
+  // The account fields as they are before a lookup, for a cluster that
+  // has had none.
+  function resetAccountView() {
+    $('scratch-hint').textContent = 'Read from your account once TACC is connected; your first launch makes your Tapis system there.';
+    $('main-grid').insertBefore($('scratch-field'), $('project-field'));
+    $('project-choice').textContent = '';
+    $('project-choice').hidden = true;
+    $('project').hidden = false;
+    $('project-hint').textContent = 'Read from your account once TACC is connected. Optional with only one.';
+    setAccountStatus('');
+  }
+
   // Shows what the probe found: $SCRATCH in its field, and the
   // allocations as a choice, preselected when there is one.
   function applyAccount(acc) {
     if (!acc) return;
+    var name = currentCluster().name;
     if (acc.scratch) {
       if (!$('scratch').value) $('scratch').value = acc.scratch;
-      $('scratch-hint').textContent = 'Your $SCRATCH on Stampede3, read from your account.';
+      $('scratch-hint').textContent = 'Your $SCRATCH on ' + name + ', read from your account.';
       // Found, it is one thing fewer to look at.
       if ($('scratch').value === acc.scratch) $('advanced-grid').insertBefore($('scratch-field'), $('advanced-grid').firstChild);
     }
@@ -432,7 +514,7 @@
     sel.hidden = false;
     syncAllocation();
     $('project-hint').textContent =
-      allocs.length === 1 ? 'Your only allocation on Stampede3.' : 'Your allocations on Stampede3, with what is left.';
+      allocs.length === 1 ? 'Your only allocation on ' + name + '.' : 'Your allocations on ' + name + ', with what is left.';
   }
 
   function slurmOnly(slurm) {
@@ -467,7 +549,11 @@
   }
 
   function probeJobs() {
-    var params = { constraint: PROBE_MARKER + ' =?= true', projection: 'ClusterId,ProcId,JobStatus,HoldReason,HoldReasonCode,QDate', limit: '20' };
+    var params = {
+      constraint: PROBE_MARKER + ' =?= true',
+      projection: 'ClusterId,ProcId,JobStatus,HoldReason,HoldReasonCode,QDate,TapisAnnexCluster',
+      limit: '20',
+    };
     return request('/jobs?' + query(params)).then(function (r) {
       return (r.jobs || []).slice().sort(function (a, b) {
         return (b.QDate || 0) - (a.QDate || 0);
@@ -491,10 +577,11 @@
     });
   }
 
-  function probeForm() {
+  function probeForm(cl) {
     var f = {
+      cluster: cl.id,
       tenant: ($('tenant').value.trim() || 'https://tacc.tapis.io').replace(/\/+$/, ''),
-      from: $('from').value.trim() || 'stampede3-tapis',
+      from: $('from').value.trim() || cl.from,
       scratch: $('scratch').value.trim().replace(/\/+$/, ''),
       gridtype: $('gridtype').checked,
     };
@@ -504,21 +591,31 @@
     return f;
   }
 
-  // Looks the account up: picks up a lookup still running from an
-  // earlier visit, or submits one.
+  // Looks the chosen cluster's account up: picks up a lookup still
+  // running from an earlier visit, or submits one. What it says is shown
+  // only while that cluster is still the one chosen.
   function probeAccount() {
-    if (state.probing) return state.probing;
+    var cl = currentCluster();
+    if (state.probing[cl.id]) return state.probing[cl.id];
     var c = state.connector;
     if (!c || !c.connected || !SHAPES.service.test(c.credd_service || '')) return Promise.resolve();
+    var shown = function () {
+      return state.cluster === cl.id;
+    };
+    var status = function (text) {
+      if (shown()) setAccountStatus(text);
+    };
     $('btn-account').hidden = true;
-    setAccountStatus('Looking up your Stampede3 account (about a minute; no allocation is charged)…');
+    status('Looking up your ' + cl.name + ' account (about a minute; no allocation is charged)…');
     var started = Date.now();
     var id;
-    state.probing = probeJobs()
+    state.probing[cl.id] = probeJobs()
       .then(function (jobs) {
-        var running = jobs.filter(function (j) { return j.JobStatus === 1 || j.JobStatus === 2 || j.JobStatus === 4; })[0];
+        var running = jobs.filter(function (j) {
+          return (j.JobStatus === 1 || j.JobStatus === 2 || j.JobStatus === 4) && (j.TapisAnnexCluster || FIRST_CLUSTER) === cl.id;
+        })[0];
         if (running) return running.ClusterId + '.' + running.ProcId;
-        var f = probeForm();
+        var f = probeForm(cl);
         return storeToken()
           .catch(function (err) {
             throw new Error(explain(err, 'Could not store your TACC token'));
@@ -558,35 +655,41 @@
       .then(function (text) {
         var acc = parseProbe(text);
         acc.at = Date.now();
-        saveAccount(acc);
-        applyAccount(acc);
-        saveForm();
+        saveAccount(acc, cl.id);
+        if (shown()) {
+          applyAccount(acc);
+          saveForm();
+        }
         var n = acc.allocations.length;
-        setAccountStatus(
-          'Found ' + (acc.scratch ? 'your $SCRATCH and ' : '') + n + ' allocation' + (n === 1 ? '' : 's') + ' on Stampede3.'
-        );
+        status('Found ' + (acc.scratch ? 'your $SCRATCH and ' : '') + n + ' allocation' + (n === 1 ? '' : 's') + ' on ' + cl.name + '.');
         return removeJobs([id]);
       })
       .catch(function (err) {
-        setAccountStatus('Could not look up your Stampede3 account: ' + (err.message || String(err)));
+        status('Could not look up your ' + cl.name + ' account: ' + (err.message || String(err)));
         if (id) return removeJobs([id]);
       })
       .then(function () {
-        state.probing = null;
-        $('btn-account').hidden = false;
+        state.probing[cl.id] = null;
+        if (shown()) $('btn-account').hidden = false;
       });
-    return state.probing;
+    return state.probing[cl.id];
   }
 
-  // After the connection is known: show what was found before, or look
-  // it up the first time.
+  // After the connection is known, or another cluster is chosen: show
+  // what was found before, or look it up the first time.
   function accountAfterConnect() {
     var c = state.connector;
     if (!c || !c.connected) return;
-    var acc = loadAccount();
+    var cl = currentCluster();
+    if (state.probing[cl.id]) {
+      $('btn-account').hidden = true;
+      setAccountStatus('Looking up your ' + cl.name + ' account (about a minute; no allocation is charged)…');
+      return;
+    }
+    var acc = loadAccount(cl.id);
     if (acc) {
       applyAccount(acc);
-      if (acc.at) setAccountStatus('Read from your Stampede3 account on ' + new Date(acc.at).toLocaleDateString() + '.');
+      if (acc.at) setAccountStatus('Read from your ' + cl.name + ' account on ' + new Date(acc.at).toLocaleDateString() + '.');
       $('btn-account').hidden = false;
       return;
     }
@@ -735,32 +838,90 @@
     })[0];
   }
 
-  // ---- queues ----
+  // ---- clusters and queues ----
+
+  function currentCluster() {
+    return clusterOf(state.cluster) || CLUSTERS[0];
+  }
+
+  function fillClusters() {
+    var sel = $('cluster');
+    sel.textContent = '';
+    CLUSTERS.forEach(function (c) {
+      var o = document.createElement('option');
+      o.value = c.id;
+      o.textContent = c.name;
+      sel.appendChild(o);
+    });
+    sel.value = state.cluster;
+  }
+
+  // Everything on the page that names the cluster, or depends on it.
+  function showCluster(values) {
+    var cl = currentCluster();
+    document.querySelectorAll('.cluster-name').forEach(function (n) {
+      n.textContent = cl.name;
+    });
+    $('from').placeholder = cl.from;
+    $('cluster-hint').textContent =
+      cl.arch === 'X86_64'
+        ? ''
+        : cl.name + "'s nodes are Arm (" + cl.arch + '): your jobs need Arm programs, and requirements = (Arch == "' + cl.arch +
+          '") in their submit files.';
+    showClusterValues(values);
+    fillQueues(values.queue);
+  }
+
+  function clusterChanged() {
+    // The cluster being left keeps what was typed for it.
+    saveForm();
+    state.cluster = (clusterOf($('cluster').value) || clusterOf(FIRST_CLUSTER)).id;
+    showCluster(clusterValues(readStore(), state.cluster));
+    resetAccountView();
+    $('btn-account').hidden = true;
+    accountAfterConnect();
+    saveForm();
+  }
 
   function fillQueues(saved) {
+    var cl = currentCluster();
     var sel = $('queue');
-    QUEUES.forEach(function (q) {
+    sel.textContent = '';
+    cl.queues.forEach(function (q) {
       var o = document.createElement('option');
       o.value = q.name;
       o.textContent = q.label;
       sel.appendChild(o);
     });
-    if (saved && saved.queue) sel.value = saved.queue;
-    if (!sel.value) sel.value = 'skx';
+    if (saved) sel.value = saved;
+    if (!sel.value) sel.value = cl.queue;
     queueChanged();
   }
 
   function currentQueue() {
+    var cl = currentCluster();
     var name = $('queue').value;
-    return QUEUES.filter(function (q) {
-      return q.name === name;
-    })[0];
+    return (
+      cl.queues.filter(function (q) {
+        return q.name === name;
+      })[0] || cl.queues[0]
+    );
+  }
+
+  function maxNodes(q) {
+    return Math.min(MAX_NODES, q.jobs || MAX_NODES);
   }
 
   function queueChanged() {
     var q = currentQueue();
     $('hours').max = String(q.hours);
-    $('queue-hint').textContent = 'At most ' + q.hours + ' hours. Your allocation is charged for whole nodes.';
+    $('nodes').max = String(maxNodes(q));
+    // What was chosen for a longer or larger queue is the most this one
+    // allows.
+    if (Number($('hours').value) > q.hours) $('hours').value = String(q.hours);
+    if (Number($('nodes').value) > maxNodes(q)) $('nodes').value = String(maxNodes(q));
+    var nodes = maxNodes(q) < MAX_NODES ? ', and ' + maxNodes(q) + ' nodes at once' : '';
+    $('queue-hint').textContent = 'At most ' + q.hours + ' hours' + nodes + '. Your allocation is charged for whole nodes.';
   }
 
   // ---- launching ----
@@ -794,16 +955,18 @@
   }
 
   function readForm() {
+    var cl = currentCluster();
     var q = currentQueue();
     var f = {
+      cluster: cl.id,
       scratch: $('scratch').value.trim().replace(/\/+$/, ''),
       project: $('project').value.trim(),
       queue: q.name,
-      nodes: int('nodes', 1, MAX_NODES, 'Nodes'),
+      nodes: int('nodes', 1, maxNodes(q), 'Nodes on ' + q.name),
       hours: int('hours', 1, q.hours, 'Hours on ' + q.name),
       idle: int('idle', 1, 1440, 'Idle shutdown'),
       tenant: ($('tenant').value.trim() || 'https://tacc.tapis.io').replace(/\/+$/, ''),
-      from: $('from').value.trim() || 'stampede3-tapis',
+      from: $('from').value.trim() || cl.from,
       cores: $('cores').value.trim() ? int('cores', 1, 4096, 'Cores per node') : q.cores,
       annex: $('annex').value.trim() || 'tacc-' + state.owner,
       ccb: $('ccb').value.trim(),
@@ -836,6 +999,7 @@
   }
 
   function buildSubmit(f, schedd, service, requestID, owner) {
+    var cl = clusterOf(f.cluster);
     var c = glideinCollectors(f, schedd);
     var args = [
       '--schedd', arg(schedd.Name),
@@ -853,7 +1017,7 @@
     if (f.tarball) args.push('--tarball-url', arg(f.tarball));
     if (f.requireTarget) args.push('--require-target');
     var lines = [
-      '# A Stampede3 annex glidein, from the Stampede3 Annex site app.',
+      '# A ' + cl.name + ' annex glidein, from the TACC Annex site app.',
       'universe = grid',
       f.gridtype ? 'grid_resource = tapis ' + f.tenant : 'grid_resource = batch tapis',
       'executable = glidein.sh',
@@ -878,6 +1042,7 @@
     lines.push(
       '+' + MARKER + ' = true',
       '+TapisAnnexName = ' + adString(f.annex),
+      '+TapisAnnexCluster = ' + adString(cl.id),
       'queue ' + f.nodes,
       ''
     );
@@ -998,7 +1163,7 @@
         status.textContent = '';
         say(
           'Launched ' + jobIDs.length + ' glidein' + (jobIDs.length > 1 ? 's' : '') + ' (' + jobIDs.join(', ') +
-            '). Each joins this access point as an Execution Point once Stampede3 starts it.',
+            '). Each joins this access point as an Execution Point once ' + clusterOf(f.cluster).name + ' starts it.',
           'ok'
         );
         refreshGlideins();
@@ -1014,14 +1179,21 @@
 
   // ---- the list ----
 
-  var ATTRS = ['ClusterId', 'ProcId', 'JobStatus', 'HoldReason', 'HoldReasonCode', 'QDate', 'GridJobId', 'ExitCode', 'TapisAnnexName', 'BatchQueue', 'EnteredCurrentStatus'];
+  var ATTRS = ['ClusterId', 'ProcId', 'JobStatus', 'HoldReason', 'HoldReasonCode', 'QDate', 'GridJobId', 'ExitCode', 'TapisAnnexName', 'TapisAnnexCluster', 'BatchQueue', 'EnteredCurrentStatus'];
+
+  // A job's cluster, by name; jobs from before the choice ran on Stampede3.
+  function clusterName(id) {
+    var cl = clusterOf(id);
+    return cl ? cl.name : String(id);
+  }
 
   function glideinStatus(j) {
+    var where = clusterName(j.TapisAnnexCluster);
     switch (j.JobStatus) {
       case 1:
-        return j.GridJobId ? 'In Stampede3’s queue' : 'Setting up TACC and submitting';
+        return j.GridJobId ? 'In ' + where + '’s queue' : 'Setting up TACC and submitting';
       case 2:
-        return 'Running on Stampede3';
+        return 'Running on ' + where;
       case 3:
         return 'Being removed';
       case 4:
@@ -1031,8 +1203,8 @@
       case 5:
         if (j.HoldReasonCode === 16) return 'Uploading the glidein';
         var r = j.HoldReason || 'no reason given';
-        if (/log in once over SSH/.test(r)) return 'Stopped: log in to Stampede3 over SSH once, then remove this and launch again. (' + r + ')';
-        if (/asking Tapis for your \$SCRATCH/.test(r)) return 'Stopped: your $SCRATCH on Stampede3 could not be found. Run echo $SCRATCH on a login node, fill it in, then remove this and launch again. (' + r + ')';
+        if (/log in once over SSH/.test(r)) return 'Stopped: log in to ' + where + ' over SSH once, then remove this and launch again. (' + r + ')';
+        if (/asking Tapis for your \$SCRATCH/.test(r)) return 'Stopped: your $SCRATCH on ' + where + ' could not be found. Run echo $SCRATCH on a login node, fill it in, then remove this and launch again. (' + r + ')';
         return 'Stopped: ' + r;
       case 6:
         return 'Copying logs back';
@@ -1095,6 +1267,7 @@
           var tr = document.createElement('tr');
           cell(tr, 'Job', id);
           cell(tr, 'Annex', j.TapisAnnexName || '');
+          cell(tr, 'Cluster', clusterName(j.TapisAnnexCluster));
           cell(tr, 'Queue', j.BatchQueue || '');
           cell(tr, 'Submitted', j.QDate ? new Date(j.QDate * 1000).toLocaleString() : '');
           var statusCell = cell(tr, 'Status', glideinStatus(j));
@@ -1167,25 +1340,31 @@
 
   // ---- test job ----
 
-  // A one-core job only the user's annex can run: it reports where it
-  // ran and the slot it had.
+  // A one-core job only the user's annex, on the chosen cluster's
+  // architecture, can run: it reports where it ran and the slot it had.
   var TEST_MARKER = 'TapisAnnexTest';
   var TEST_FILE = 'annex-test.out';
   var TEST_SCRIPT = [
     '#!/bin/sh',
-    '# A test job from the Stampede3 Annex site app.',
-    'echo "Ran on $(hostname -f 2>/dev/null || hostname) as $(id -un) at $(date -u +%Y-%m-%dT%H:%M:%SZ)."',
+    '# A test job from the TACC Annex site app.',
+    'echo "Ran on $(hostname -f 2>/dev/null || hostname) ($(uname -m)) as $(id -un) at $(date -u +%Y-%m-%dT%H:%M:%SZ)."',
     'echo "The node has $(nproc 2>/dev/null || echo some) cores."',
+    'if command -v nvidia-smi >/dev/null 2>&1; then',
+    '    nvidia-smi -L 2>/dev/null',
+    'fi',
     'if [ -r "${_CONDOR_MACHINE_AD:-}" ]; then',
-    "    grep -i -E '^(AnnexName|Cpus|Memory) ' \"$_CONDOR_MACHINE_AD\"",
+    "    grep -i -E '^(AnnexName|Arch|Cpus|GPUs|Memory) ' \"$_CONDOR_MACHINE_AD\"",
     'fi',
     'exit 0',
     '',
   ].join('\n');
 
-  function buildTestSubmit(annex) {
+  // It asks for the cluster's Arch, which also stops submit from adding
+  // the access point's own.
+  function buildTestSubmit(annex, cluster) {
+    var cl = clusterOf(cluster);
     return [
-      '# A test job for your Stampede3 annex, from the Stampede3 Annex site app.',
+      '# A test job for your TACC annex, from the TACC Annex site app.',
       'universe = vanilla',
       'executable = annex-test.sh',
       'output = ' + TEST_FILE,
@@ -1197,7 +1376,8 @@
       '+' + TEST_MARKER + ' = true',
       '+TargetAnnexName = ' + adString(annex),
       // Also for an access point without HTCondor's annex job transform.
-      'requirements = TARGET.AnnexName =?= ' + adString(annex),
+      'requirements = TARGET.AnnexName =?= ' + adString(annex) + ' && TARGET.Arch == ' + adString(cl.arch),
+      '+TapisAnnexCluster = ' + adString(cl.id),
       'batch_name = annex-test',
       'queue',
       '',
@@ -1207,7 +1387,7 @@
   function testJobs() {
     var params = {
       constraint: TEST_MARKER + ' =?= true',
-      projection: 'ClusterId,ProcId,JobStatus,HoldReason,HoldReasonCode,QDate,RemoteHost,TargetAnnexName',
+      projection: 'ClusterId,ProcId,JobStatus,HoldReason,HoldReasonCode,QDate,RemoteHost,TargetAnnexName,TapisAnnexCluster',
       limit: '20',
     };
     return request('/jobs?' + query(params)).then(function (r) {
@@ -1251,7 +1431,7 @@
         annex = testAnnex();
         $('test-output').hidden = true;
         setTest('Submitting a test job…');
-        return request('/jobs', { method: 'POST', body: JSON.stringify({ submit_file: buildTestSubmit(annex) }) }).then(function (r) {
+        return request('/jobs', { method: 'POST', body: JSON.stringify({ submit_file: buildTestSubmit(annex, state.cluster) }) }).then(function (r) {
           var jid = (r.job_ids || [])[0];
           if (!jid) throw new Error('the access point returned no job');
           var form = new FormData();
@@ -1315,7 +1495,7 @@
           ? 'Test job ' + id + ' is running on ' + (j.RemoteHost || 'your annex') + '…'
           : j.JobStatus === 5
             ? 'Sending test job ' + id + '…'
-            : 'Test job ' + id + ' is waiting for a glidein of annex ' + (j.TargetAnnexName || '') + ' to take it…'
+            : 'Test job ' + id + ' is waiting for a glidein of annex ' + (j.TargetAnnexName || '') + ' on ' + clusterName(j.TapisAnnexCluster) + ' to take it…'
       );
       return new Promise(function (resolve) {
         window.setTimeout(resolve, 5000);
@@ -1329,7 +1509,10 @@
 
   function init() {
     var saved = loadForm();
-    fillQueues(saved);
+    state.cluster = (clusterOf(saved.cluster) || clusterOf(FIRST_CLUSTER)).id;
+    fillClusters();
+    showCluster(clusterValues(saved, state.cluster));
+    $('cluster').addEventListener('change', clusterChanged);
     $('queue').addEventListener('change', queueChanged);
     $('schedd').addEventListener('change', scheddChanged);
     $('form').addEventListener('submit', launch);
@@ -1413,7 +1596,10 @@
       },
       annexCollectorOf: annexCollectorOf,
       SHAPES: SHAPES,
-      QUEUES: QUEUES,
+      clusters: function () {
+        return CLUSTERS;
+      },
+      clusterValues: clusterValues,
       TOKEN_SCOPES: TOKEN_SCOPES,
     };
   } else if (document.readyState === 'loading') {

@@ -4,6 +4,6 @@
 #
 # There is deliberately no `groups` key here and no `id`: the id comes
 # from the bundle's file name, tapis-annex.zip.
-name: Stampede3 Annex
-description: Add TACC Stampede3 nodes, paid from your allocation, to this access point for your own jobs.
+name: TACC Annex
+description: Add TACC nodes (Stampede3, Vista), paid from your allocation, to this access point for your own jobs.
 icon: server

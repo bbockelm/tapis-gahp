@@ -162,6 +162,48 @@ func checkWithCondor(t *testing.T, dir string) {
 	}
 }
 
+// A node with NVIDIA devices offers its GPUs; others do not look.
+func TestGlideinGPUs(t *testing.T) {
+	devs := t.TempDir()
+	glob := "TAPIS_ANNEX_NVIDIA_DEVICES=" + filepath.Join(devs, "nvidia[0-9]*")
+	args := []string{"--schedd", "ap", "--pool", "cm", "--owner", "alice"}
+	for _, f := range []string{"nvidiactl", "nvidia-uvm"} { // not GPUs
+		if err := os.WriteFile(filepath.Join(devs, f), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, log, err := dryRun(t, []string{glob}, args...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	if node := read(t, filepath.Join(out, "config.d", "30-annex-node")); strings.Contains(node, "GPUs") {
+		t.Errorf("no GPU, but:\n%s", node)
+	}
+
+	if err := os.WriteFile(filepath.Join(devs, "nvidia0"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, log, err = dryRun(t, []string{glob}, args...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	if node := read(t, filepath.Join(out, "config.d", "30-annex-node")); !strings.Contains(node, "use feature:GPUs\n") {
+		t.Errorf("a GPU, but:\n%s", node)
+	}
+	if ccv, err := exec.LookPath("condor_config_val"); err == nil {
+		cfg := filepath.Join(out, "condor_config")
+		if err := os.WriteFile(cfg, []byte("LOCAL_DIR = "+out+"\nLOCAL_CONFIG_DIR = "+out+"/config.d\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(ccv, "-subsystem", "startd", "MACHINE_RESOURCE_INVENTORY_GPUs")
+		cmd.Env = []string{"CONDOR_CONFIG=" + cfg, "PATH=" + os.Getenv("PATH")}
+		got, _ := cmd.CombinedOutput()
+		if !strings.Contains(string(got), "condor_gpu_discovery") {
+			t.Errorf("HTCondor reads no GPU discovery from it: %s", got)
+		}
+	}
+}
+
 func TestGlideinOptions(t *testing.T) {
 	out, log, err := dryRun(t, nil, "--schedd", "ap", "--pool", "cm", "--ccb", "annex-cm:9619", "--owner", "bob",
 		"--annex-name", "my-annex", "--require-target", "--lifetime", "3600", "--cpus", "8", "--memory", "16000")
