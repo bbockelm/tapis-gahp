@@ -2,7 +2,7 @@ name: Release
 
 # When a GitHub Release is published (`gh release create vX.Y.Z`, which
 # also creates the tag): static linux binaries and RPM/DEB packages for
-# amd64 and arm64, and the Stampede3 Annex site app bundle
+# amd64 and arm64, and the TACC Annex site app bundle
 # (tapis-annex.zip), with SHA-256 checksums, attached to that release.
 # workflow_dispatch builds everything without publishing (a dry run).
 
@@ -91,7 +91,7 @@ jobs:
           retention-days: 7
 
   siteapp:
-    name: Build the Stampede3 Annex site app bundle
+    name: Build the TACC Annex site app bundle
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

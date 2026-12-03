@@ -253,6 +253,12 @@ EOF
 
     {
         echo "# Resources and run time of this node."
+        # NVIDIA GPUs, found as HTCondor's annex finds them when asked for
+        # (Vista's gh nodes have one).
+        local gpus=${TAPIS_ANNEX_NVIDIA_DEVICES:-/dev/nvidia[0-9]*}
+        if compgen -G "$gpus" >/dev/null; then
+            echo "use feature:GPUs"
+        fi
         [ -z "$CPUS" ] || echo "NUM_CPUS = $CPUS"
         [ -z "$MEMORY_MB" ] || echo "MEMORY = $MEMORY_MB"
         if [ -n "$SHUTDOWN_AT" ]; then
@@ -375,17 +381,19 @@ trap 'stop "signal"' TERM INT
 if [ -n "$SHUTDOWN_AT" ]; then
     # In case the master's own DAEMON_SHUTDOWN_FAST has not acted a minute
     # after it should have.
-    # Its sleep is stopped with it: a sleep left behind would keep the
-    # glidein's stdout open until the batch job's end.
+    # Its sleep is stopped with it. It has none of the glidein's output:
+    # a sleep left behind (stopped before the trap was set) would keep
+    # that open until the batch job's end.
     (
+        nap=
+        trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
         delay=$((SHUTDOWN_AT - $(date +%s) + 60))
         [ "$delay" -gt 0 ] || delay=1
         sleep "$delay" &
         nap=$!
-        trap 'kill "$nap" 2>/dev/null; exit 0' TERM
         wait "$nap"
         kill -QUIT "$MASTER" 2>/dev/null || true
-    ) &
+    ) < /dev/null > /dev/null 2>&1 &
     WATCHDOG=$!
 fi
 

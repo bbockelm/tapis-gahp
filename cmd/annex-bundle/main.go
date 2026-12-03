@@ -1,4 +1,4 @@
-// Command annex-bundle builds the Stampede3 Annex site app bundle,
+// Command annex-bundle builds the TACC Annex site app bundle,
 // tapis-annex.zip, and its tapis-annex.zip.sha256, for the HTCondor API
 // server:
 //
