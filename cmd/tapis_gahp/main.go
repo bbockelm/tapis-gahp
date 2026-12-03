@@ -347,15 +347,15 @@ func newLogger(s *settings) (*slog.Logger, func(), error) {
 			closer = func() { f.Close() }
 		} else {
 			// A log the job owner cannot write must not stop every job:
-			// say so in the gridmanager's log, and log there instead.
+			// say so on stderr, and log there instead.
 			fmt.Fprintf(os.Stderr, "tapis_gahp: TAPIS_GAHP_LOG: %v; logging warnings to stderr\n", err)
 			if level == slog.LevelInfo {
 				level = slog.LevelWarn
 			}
 		}
 	} else if level == slog.LevelInfo {
-		// The gridmanager copies every stderr line into its log; keep
-		// that to warnings unless asked.
+		// The gridmanager copies every stderr line into its log (at
+		// D_FULLDEBUG); keep that to warnings unless asked.
 		level = slog.LevelWarn
 	}
 	// Libraries (the credd client's CEDAR stack) log through the default

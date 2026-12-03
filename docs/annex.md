@@ -140,8 +140,13 @@ the run. The token's identity is `<user>@UID_DOMAIN`, signed with
   negotiator reads it, keep users' slots from it, e.g.
   `NEGOTIATOR_SLOT_CONSTRAINT = AuthenticatedIdentity =?= undefined || regexp("^condor@", AuthenticatedIdentity)`
   (adapt to the pool's daemon identities), or give the pilots a separate
-  annex collector for CCB and ads (the app's **CCB / annex collector**,
-  the pilot's `--ccb`).
+  annex collector for CCB and ads.
+- With `use feature:HPC_ANNEX`, the AP runs an annex collector, and its
+  schedd lists it in `CollectorHost` with `?sock=ap_collector`. The app
+  uses that collector for the pilot's `--pool` and `--ccb`, and only that
+  one. Without the feature, the app uses all of the schedd's collectors.
+  A user can give another collector under Advanced (**CCB / annex
+  collector**).
 - Network: Stampede3 compute nodes connect out to the collector (CCB) and
   the schedd, so those ports (9618 with shared port) must be open to
   TACC's address ranges. The schedd reaches the startd through CCB.
