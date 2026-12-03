@@ -18,11 +18,14 @@ func TestPilotSyntax(t *testing.T) {
 	if out, err := exec.Command("bash", "-n", "pilot.sh").CombinedOutput(); err != nil {
 		t.Fatalf("bash -n: %v\n%s", err, out)
 	}
+	if out, err := exec.Command("sh", "-n", "probe.sh").CombinedOutput(); err != nil {
+		t.Fatalf("sh -n probe.sh: %v\n%s", err, out)
+	}
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		t.Log("shellcheck not found; skipping it")
 		return
 	}
-	if out, err := exec.Command("shellcheck", "pilot.sh").CombinedOutput(); err != nil {
+	if out, err := exec.Command("shellcheck", "pilot.sh", "probe.sh").CombinedOutput(); err != nil {
 		t.Fatalf("shellcheck: %v\n%s", err, out)
 	}
 }

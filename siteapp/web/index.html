@@ -38,6 +38,10 @@
           <button type="button" id="btn-store" class="secondary">Store token</button>
           <button type="button" id="btn-refresh-connect" class="link">Check again</button>
         </div>
+        <div class="status-row">
+          <span id="account-status" class="muted" aria-live="polite"></span>
+          <button type="button" id="btn-account" class="link" hidden>Look up my allocations again</button>
+        </div>
         <label class="inline" id="connector-pick" hidden>
           Connector
           <select id="connector"></select>
@@ -54,14 +58,15 @@
         <form id="form" novalidate>
           <div class="grid">
             <label>
-              Your <code>$SCRATCH</code> on Stampede3 (first launch only)
+              Your <code>$SCRATCH</code> on Stampede3
               <input id="scratch" name="scratch" placeholder="/scratch/01234/username" autocomplete="off" />
-              <small>Your first launch makes your Tapis system there; later ones read it from Tapis. Run <code>echo $SCRATCH</code> on a Stampede3 login node.</small>
+              <small id="scratch-hint">Read from your account once TACC is connected; your first launch makes your Tapis system there.</small>
             </label>
             <label>
               Allocation (charge code)
+              <select id="project-choice" hidden></select>
               <input id="project" name="project" placeholder="TG-ABC123456" autocomplete="off" />
-              <small><code>/usr/local/etc/taccinfo</code> lists yours. Optional with only one.</small>
+              <small id="project-hint">Read from your account once TACC is connected. Optional with only one.</small>
             </label>
             <label>
               Queue
