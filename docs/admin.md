@@ -82,9 +82,9 @@ tenant once, after logging in. On TACC:
 
 ```
 htcondor-tapis login
-htcondor-tapis setup --from stampede3-tapis --root $SCRATCH
+htcondor-tapis setup --from stampede3-tapis
 htcondor-tapis verify
-htcondor-tapis test
+htcondor-tapis test --fork
 ```
 
 `setup` creates an execution system that runs plain jobs (a copy of the
@@ -181,6 +181,7 @@ point reaches several tenants, systems or allocations.
 | `+remote_TapisAppId`, `+remote_TapisAppVersion` | `TAPIS_GAHP_APP_ID`, `TAPIS_GAHP_APP_VERSION` |
 | `+remote_TapisStagingDir` | `TAPIS_GAHP_STAGING_DIR` |
 | `+remote_TapisSetupFrom`, `+remote_TapisSetupRoot` | `TAPIS_GAHP_SETUP_FROM`, `TAPIS_GAHP_SETUP_ROOT` (below) |
+| `+remote_TapisJobType` | `FORK` runs the job on the system's host (a login node) outside the batch scheduler, as a Tapis FORK job; no allocation is charged. Default `BATCH`. |
 
 A job's tenant and credential are recorded in its job id
 (`GridJobId = batch tapis tapis/<uuid>?base=...&file=...`, or
@@ -197,15 +198,16 @@ who cannot run it (a browser user of the HTTP API server):
 
 ```
 +remote_TapisSetupFrom = "stampede3-tapis"
-+remote_TapisSetupRoot = "/scratch/02597/alice"
 ```
 
 At submit, with the job's own credential, `tapis_gahp` makes whatever is
 missing: the execution system `stampede3-<tapis user>` (a copy of
 `TapisSetupFrom` with rootDir `TapisSetupRoot`), the user's TMS SSH
 credential on it, and the runner app `htcondor-runner-<tapis user>`.
-A system that exists keeps its own rootDir, so `TapisSetupRoot` is needed
-only to create one. A job that names `TapisExecSystemId` or
+A system that exists keeps its own rootDir. For a new one, without
+`TapisSetupRoot`, `tapis_gahp` finds the user's `$SCRATCH` as
+`htcondor-tapis setup` does, with a helper system `<system>-root` rooted
+at `/` ([tacc.md](tacc.md#2-the-tenant-and-your-submit-file)). A job that names `TapisExecSystemId` or
 `TapisAppId` gets those set up instead.
 
 - Setups for one Tapis user run one at a time, within a GAHP and, through a

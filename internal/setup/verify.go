@@ -27,7 +27,7 @@ type Check struct {
 func Verify(ctx context.Context, c *tapis.Client, o Options) []Check {
 	o.Defaults()
 	var out []Check
-	setupCmd := "htcondor-tapis setup --from <public system> --root <scratch>"
+	setupCmd := "htcondor-tapis setup --from <public system>"
 
 	var sys map[string]any
 	err := c.Call(ctx, http.MethodGet, "/v3/systems/"+url.PathEscape(o.System), nil, &sys)

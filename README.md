@@ -38,7 +38,7 @@ On TACC (details in [docs/tacc.md](docs/tacc.md)):
 ```
 htcondor-tapis create-client --base-url https://tacc.tapis.io
 htcondor-tapis login
-htcondor-tapis setup --from stampede3-tapis --root $SCRATCH --project <charge code> > hello.sub
+htcondor-tapis setup --from stampede3-tapis --project <charge code> > hello.sub
 htcondor-tapis verify
 htcondor-tapis test --queue skx-dev --cpus 48
 condor_submit hello.sub
