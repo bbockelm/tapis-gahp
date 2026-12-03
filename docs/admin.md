@@ -359,8 +359,8 @@ Administrator default: `TAPIS_GAHP_USE_CREDD = true` (with
   --credd-handle <handle>`, named in the job with `+remote_TapisCreddHandle`.
 - The credd may instead hold an access token alone, in the credmon's
   `.use` form (`{"access_token": ..., "expires_at": ...}`), that another
-  party keeps fresh. The HTCondor API server stores one for a `direct`
-  connector to a Tapis tenant, under the connector's service name (for
+  party keeps fresh. The HTCondor API server stores one for a connector
+  to a Tapis tenant with `CREDD = true`, under the connector's service name (for
   `site:tacc`, `+remote_TapisCreddService = "webapi-site-tacc"`). The GAHP
   reads it again as it nears expiry and sends it only to the tenant that
   issued it.

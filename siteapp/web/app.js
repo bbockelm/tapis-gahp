@@ -174,8 +174,10 @@
 
   // ---- TACC connection ----
 
+  // A connector whose tokens may be kept in the credd names the credd
+  // service they go under.
   function isTapisConnector(c) {
-    return c.transfer === 'direct' && !!c.credd_service;
+    return !!c.credd_service;
   }
 
   function loadConnectors(preferred) {
@@ -224,7 +226,7 @@
     if (!c) {
       setPill('No TACC connector on this access point', 'bad');
       $('btn-connect').hidden = true;
-      showBanner('This access point has no TACC connector. Its administrator configures one (a site connector with TOKEN_FORMAT = tapis and TRANSFER = direct); see the annex documentation.', 'warn');
+      showBanner('This access point has no TACC connector. Its administrator configures one (a site connector with TOKEN_FORMAT = tapis and CREDD = true); see the annex documentation.', 'warn');
       return Promise.resolve();
     }
     if (!c.connected) {
