@@ -74,7 +74,7 @@
   var CLUSTER_FIELDS = ['scratch', 'project', 'queue', 'hours', 'from', 'cores', 'tarball'];
   var CHECKS = ['require-target', 'gridtype'];
 
-  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [], home: '', glideinErrors: {}, cluster: FIRST_CLUSTER, probing: {} };
+  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [], home: '', glideinErrors: {}, cluster: FIRST_CLUSTER, probing: {}, annexNames: [] };
 
   function $(id) {
     return document.getElementById(id);
@@ -829,6 +829,8 @@
         schedd.Name +
         ' reports to no annex collector (HTCondor\'s feature:HPC_ANNEX). Give one here, or the glidein uses the pool\'s collectors, which must accept your token.';
     }
+    // Whether, and where, the glideins' slots can be counted.
+    refreshSlots();
   }
 
   function chosenSchedd() {
@@ -1303,13 +1305,22 @@
       });
   }
 
-  // How many slots the annexes have in the pool right now. Glideins
-  // that report to an annex collector are not in the collector this
-  // server queries: say nothing rather than "no nodes".
-  function refreshSlots(names) {
-    var p = $('slots');
+  // Whether the annexes' slots are in the collector this server
+  // queries. Glideins that report to an annex collector are not; and
+  // until the access point is known, neither is where they report.
+  function slotsInPool() {
     var schedd = chosenSchedd();
-    if (!names.length || (schedd && annexCollectorOf(schedd))) {
+    return Boolean(schedd) && !annexCollectorOf(schedd);
+  }
+
+  // How many slots the annexes (names, or the last ones listed) have in
+  // the pool right now. Where they cannot be counted, it says nothing
+  // rather than "no nodes".
+  function refreshSlots(names) {
+    if (names) state.annexNames = names;
+    names = state.annexNames;
+    var p = $('slots');
+    if (!names.length || !slotsInPool()) {
       p.textContent = '';
       return Promise.resolve();
     }
@@ -1325,6 +1336,11 @@
     var params = { constraint: constraint, projection: 'Name,State,Cpus,Memory,AnnexName,PartitionableSlot', limit: '1000' };
     return request('/collector/ads/startd?' + query(params))
       .then(function (r) {
+        // The access point may have changed while this was asked.
+        if (!slotsInPool()) {
+          p.textContent = '';
+          return;
+        }
         var ads = r.ads || [];
         var cores = 0;
         var machines = {};
