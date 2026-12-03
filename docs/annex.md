@@ -181,6 +181,10 @@ submits `grid_resource = tapis https://tacc.tapis.io` instead.
 4. Choose the allocation, queue, nodes and hours, and **Launch**. Each
    node is one pilot job. The form is remembered in this browser.
 
+The pilots join the access point this server submits to. Only a server
+that does not report it (`/api/v1/whoami` without `schedd`) has the user
+choose one, under **Advanced**.
+
 What follows:
 
 - The lookup makes your Tapis system `stampede3-<you>`, its SSH key
@@ -190,6 +194,11 @@ What follows:
 - If the lookup fails, it says why under **Connect TACC**; the scratch and
   allocation fields can then be filled in by hand (`echo $SCRATCH` and
   `/usr/local/etc/taccinfo` on a login node).
+- Without `taccinfo`, the lookup reads Slurm's account list, which spells
+  project names in lowercase. TACC's `sbatch` refuses those, so the app
+  does not offer them. With one allocation, leave the field blank and
+  TACC charges it. With several, type the project name as `taccinfo`
+  spells it.
 - The pilot waits in Stampede3's queue, then joins this AP. Your idle jobs
   that fit run on it, one node's cores and memory shared among them. Only
   your jobs run there.
