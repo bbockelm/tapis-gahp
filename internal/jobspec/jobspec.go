@@ -247,7 +247,7 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	// NodeNumber -n, SMPGranularity --ntasks-per-node): HostNumber is
 	// nodes, NodeNumber is cores in all, SMPGranularity cores per node.
 	// An HTCondor-CE route sets NodeNumber and SMPGranularity both to a
-	// pilot's xcount, which is one node.
+	// glidein's xcount, which is one node.
 	hosts, tasks := integer(ad, "HostNumber"), integer(ad, "NodeNumber")
 	s.CoresPerNode = integer(ad, "SMPGranularity")
 	if s.CoresPerNode == 0 {

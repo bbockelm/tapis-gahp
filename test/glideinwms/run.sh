@@ -1,6 +1,6 @@
 #!/bin/bash
 # GlideinWMS end to end: a user job on the VO's schedd -> the frontend asks
-# for a glidein -> the factory submits a pilot to the HTCondor-CE -> the
+# for a glidein -> the factory submits a glidein to the HTCondor-CE -> the
 # CE's route sends it, as a batch tapis job, through tapis_gahp to
 # minitapis -> the glidein joins the VO pool -> the user job runs on it
 # and its output comes back.
@@ -69,12 +69,12 @@ if on factory condor_status -any -constraint 'MyType == "glideclient"' -af Clien
 else
 	fail "no glideclient ad from the frontend at the factory"
 fi
-# The factory submitted a pilot to the CE.
+# The factory submitted a glidein to the CE.
 g=$(on factory bash -c 'condor_q -allusers -af GridResource; condor_history -af GridResource' 2>/dev/null | sort -u | tr '\n' ' ')
-case "$g" in *"condor ce.gwms.test ce.gwms.test:9619"*) pass "factory submitted a pilot to the CE ($g)" ;; *) fail "factory pilots: [$g]" ;; esac
+case "$g" in *"condor ce.gwms.test ce.gwms.test:9619"*) pass "factory submitted a glidein to the CE ($g)" ;; *) fail "factory glideins: [$g]" ;; esac
 # The CE routed it to tapis_gahp, which made a Tapis job.
 r=$(on ce bash -c 'condor_ce_q -allusers -af GridJobId; condor_ce_history -af GridJobId' 2>/dev/null | sort -u | tr '\n' ' ')
-case "$r" in *"batch tapis "*" tapis/"*) pass "CE routed the pilot to a Tapis job (${r%%\?*})" ;; *) fail "CE routed jobs: [$r]" ;; esac
+case "$r" in *"batch tapis "*" tapis/"*) pass "CE routed the glidein to a Tapis job (${r%%\?*})" ;; *) fail "CE routed jobs: [$r]" ;; esac
 # The Tapis job asked for what the entry did: xcount 2 is one node of two
 # cores, maxMemory 1024 MB, maxWallTime 30 minutes; the queue is the route's.
 uuid=$(echo "$r" | sed -n 's|.* tapis/\([0-9a-f-]*\).*|\1|p' | head -1)

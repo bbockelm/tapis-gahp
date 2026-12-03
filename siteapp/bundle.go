@@ -1,7 +1,7 @@
 // Package siteapp builds the Stampede3 Annex site app bundle for the
 // HTCondor API server: a zip holding app.yaml and web/ (index.html,
-// app.js, styles.css, and annex/pilot.sh and annex/probe.sh as
-// web/pilot.sh and web/probe.sh).
+// app.js, styles.css, and annex/glidein.sh and annex/probe.sh as
+// web/glidein.sh and web/probe.sh).
 //
 // The zip is reproducible: the same sources give the same bytes, so its
 // SHA-256 identifies the build.
@@ -32,7 +32,7 @@ var files = map[string]string{
 	"web/index.html": "siteapp/web/index.html",
 	"web/app.js":     "siteapp/web/app.js",
 	"web/styles.css": "siteapp/web/styles.css",
-	"web/pilot.sh":   "annex/pilot.sh",
+	"web/glidein.sh": "annex/glidein.sh",
 	"web/probe.sh":   "annex/probe.sh",
 }
 

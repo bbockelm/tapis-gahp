@@ -41,7 +41,7 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
       - name: Check that the HTCondor tests ran
-        run: go test -count=1 -v -run 'TestCreddCredential|TestFileCredential|TestPilotOnATokenOnlyAccessPoint' ./test/condor ./test/annex | tee condor.log; ! grep -q -- '--- SKIP' condor.log
+        run: go test -count=1 -v -run 'TestCreddCredential|TestFileCredential|TestGlideinOnATokenOnlyAccessPoint' ./test/condor ./test/annex | tee condor.log; ! grep -q -- '--- SKIP' condor.log
 
   e2e:
     name: End to end (stock HTCondor container -> tapis_gahp -> minitapis)

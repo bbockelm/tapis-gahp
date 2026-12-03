@@ -25,7 +25,7 @@
    <monitor base_dir="/var/lib/gwms-frontend/web-area/monitor" flot_dir="/usr/share/javascriptrrd/flot" javascriptRRD_dir="/usr/share/javascriptrrd/js" jquery_dir="/usr/share/javascriptrrd/flot"/>
    <security proxy_selection_plugin="ProxyAll" security_name="vo_frontend" sym_key="aes_256_cbc">
       <credentials>
-         <!-- The token the CE accepts for pilots (its mapfile maps it to the
+         <!-- The token the CE accepts for glideins (its mapfile maps it to the
               local user that runs tapis_gahp). -->
          <credential absfname="/shared/frontend.scitoken" security_class="frontend" trust_domain="grid" type="scitoken"/>
       </credentials>

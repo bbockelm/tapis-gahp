@@ -1,7 +1,7 @@
-// Package annex_test runs annex/pilot.sh's configuration against an access
+// Package annex_test runs annex/glidein.sh's configuration against an access
 // point whose every authorization is by token identity, as docs/annex.md
 // asks of an operator: the AP's own daemons are condor@ap.test, users are
-// <name>@ap.test, and no ALLOW entry names a host. The pilot holds a user's
+// <name>@ap.test, and no ALLOW entry names a host. The glidein holds a user's
 // token limited to READ, WRITE and ADVERTISE_STARTD, so it direct-attaches
 // without DAEMON and the schedd restricts its slots to that user. It skips
 // when HTCondor is not installed.
@@ -41,7 +41,7 @@ type ap struct {
 	release string
 	master  *exec.Cmd
 	schedd  string // the schedd's Name, SCHEDD_NAME@<this host's name>
-	pilot   string // the pilot's log directory, once started
+	glidein string // the glidein's log directory, once started
 }
 
 func releaseDir(t *testing.T) string {
@@ -262,8 +262,8 @@ func (a *ap) waitFor(what string, ok func() bool) {
 func (a *ap) logTail() string {
 	var b strings.Builder
 	logs := []string{filepath.Join(a.dir, "log", "SchedLog"), filepath.Join(a.dir, "log", "CollectorLog")}
-	if a.pilot != "" {
-		logs = append(logs, filepath.Join(a.pilot, "MasterLog"), filepath.Join(a.pilot, "StartLog"))
+	if a.glidein != "" {
+		logs = append(logs, filepath.Join(a.glidein, "MasterLog"), filepath.Join(a.glidein, "StartLog"))
 	}
 	for _, path := range logs {
 		data, _ := os.ReadFile(path)
@@ -328,7 +328,7 @@ func (a *ap) starts(cluster string) int {
 	return 0
 }
 
-// directAttaches counts the schedd's log lines for the pilot's
+// directAttaches counts the schedd's log lines for the glidein's
 // DIRECT_ATTACH, and how many of them it took as from a daemon.
 func (a *ap) directAttaches() (all, daemon int) {
 	data, _ := os.ReadFile(filepath.Join(a.dir, "log", "SchedLog"))
@@ -343,13 +343,13 @@ func (a *ap) directAttaches() (all, daemon int) {
 	return all, daemon
 }
 
-// startPilot writes the pilot's configuration with pilot.sh --dry-run and
+// startGlidein writes the glidein's configuration with glidein.sh --dry-run and
 // runs a condor_master on it. extra is one more configuration file.
-func startPilot(t *testing.T, a *ap, token, extra string) (*exec.Cmd, string) {
+func startGlidein(t *testing.T, a *ap, token, extra string) (*exec.Cmd, string) {
 	t.Helper()
 	dir := shortTempDir(t, "annex-ep-")
 	local := filepath.Join(dir, "local")
-	script := filepath.Join(testenv.ModuleRoot(), "annex", "pilot.sh")
+	script := filepath.Join(testenv.ModuleRoot(), "annex", "glidein.sh")
 	cmd := exec.Command("bash", script,
 		"--schedd", a.schedd, "--pool", fmt.Sprintf("127.0.0.1:%d", a.port),
 		"--owner", owner, "--token", filepath.Join(token, "token"),
@@ -357,7 +357,7 @@ func startPilot(t *testing.T, a *ap, token, extra string) (*exec.Cmd, string) {
 		"--dry-run", local, "--tarball-url", "file:///unused")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("pilot.sh --dry-run: %v\n%s", err, out)
+		t.Fatalf("glidein.sh --dry-run: %v\n%s", err, out)
 	}
 	mkdirs(t, local, "log", "execute", "spool", "lock")
 	writeFile(t, filepath.Join(local, "config.d", "99-test"), extra, 0o644)
@@ -375,16 +375,16 @@ RUN = $(LOCAL_DIR)/lock
 LOCAL_CONFIG_DIR = $(LOCAL_DIR)/config.d
 NETWORK_INTERFACE = 127.0.0.1
 `, a.release, libexecDir(a.release), local), 0o644)
-	a.pilot = filepath.Join(local, "log")
+	a.glidein = filepath.Join(local, "log")
 	return startMaster(t, config), local
 }
 
-func TestPilotOnATokenOnlyAccessPoint(t *testing.T) {
+func TestGlideinOnATokenOnlyAccessPoint(t *testing.T) {
 	a := newAP(t)
 
-	// The pilot's token, as the site app asks the API server for it.
-	pilotToken := a.mint("pilot", owner, "READ", "WRITE", "ADVERTISE_STARTD")
-	a.tokens["pilot"] = pilotToken
+	// The glidein's token, as the site app asks the API server for it.
+	glideinToken := a.mint("glidein", owner, "READ", "WRITE", "ADVERTISE_STARTD")
+	a.tokens["glidein"] = glideinToken
 	for _, c := range []struct {
 		daemon, level string
 		allowed       bool
@@ -399,24 +399,24 @@ func TestPilotOnATokenOnlyAccessPoint(t *testing.T) {
 		if c.daemon == "schedd" {
 			args = append(args, "-name", a.schedd)
 		}
-		out, err := a.tool("pilot", append(args, c.level)...)
+		out, err := a.tool("glidein", append(args, c.level)...)
 		if (err == nil) != c.allowed {
-			t.Fatalf("the pilot's token at the %s for %s: allowed=%v, want %v\n%s", c.daemon, c.level, err == nil, c.allowed, out)
+			t.Fatalf("the glidein's token at the %s for %s: allowed=%v, want %v\n%s", c.daemon, c.level, err == nil, c.allowed, out)
 		}
 	}
 
-	// Both of the pilot's own limits off: START admits anyone, so only
+	// Both of the glidein's own limits off: START admits anyone, so only
 	// the schedd keeps bob's job off alice's slots.
-	pilot, pilotLocal := startPilot(t, a, pilotToken, "START = True\n")
-	openStart := filepath.Join(pilotLocal, "config.d", "99-test")
-	a.waitFor("the pilot to direct-attach", func() bool { n, _ := a.directAttaches(); return n > 0 })
+	glidein, glideinLocal := startGlidein(t, a, glideinToken, "START = True\n")
+	openStart := filepath.Join(glideinLocal, "config.d", "99-test")
+	a.waitFor("the glidein to direct-attach", func() bool { n, _ := a.directAttaches(); return n > 0 })
 	if _, daemon := a.directAttaches(); daemon > 0 {
-		t.Fatalf("the schedd took the pilot's DIRECT_ATTACH as from a daemon\n%s", a.logTail())
+		t.Fatalf("the schedd took the glidein's DIRECT_ATTACH as from a daemon\n%s", a.logTail())
 	}
 
 	bobs := a.submit(stranger)
 	alices := a.submit(owner)
-	a.waitFor("alice's job to run on the pilot", func() bool { return a.starts(alices) > 0 })
+	a.waitFor("alice's job to run on the glidein", func() bool { return a.starts(alices) > 0 })
 	a.waitFor("alice's output", func() bool {
 		out, _ := os.ReadFile(filepath.Join(a.dir, "out-"+owner+"."+alices))
 		return strings.Contains(string(out), "hello from alice")
@@ -425,22 +425,22 @@ func TestPilotOnATokenOnlyAccessPoint(t *testing.T) {
 	before, _ := a.directAttaches()
 	a.waitFor("three more attach rounds", func() bool { n, _ := a.directAttaches(); return n >= before+3 })
 	if n := a.starts(bobs); n != 0 {
-		t.Fatalf("bob's job started %d time(s) on alice's pilot", n)
+		t.Fatalf("bob's job started %d time(s) on alice's glidein", n)
 	}
 
-	// The pilot's START alone, the schedd's check off: still not bob's.
+	// The glidein's START alone, the schedd's check off: still not bob's.
 	a.setLocal("DISABLE_DIRECT_ATTACH_IDENTITY_CHECK = true\n")
 	writeFile(t, openStart, "", 0o644)
-	reconfig(t, pilot)
+	reconfig(t, glidein)
 	before, _ = a.directAttaches()
 	a.waitFor("three more attach rounds", func() bool { n, _ := a.directAttaches(); return n >= before+3 })
 	if n := a.starts(bobs); n != 0 {
-		t.Fatalf("bob's job started %d time(s) past the pilot's START", n)
+		t.Fatalf("bob's job started %d time(s) past the glidein's START", n)
 	}
 
 	// Control: with neither limit, bob's job does run there, so the
 	// waits above were long enough for it to have.
 	writeFile(t, openStart, "START = True\n", 0o644)
-	reconfig(t, pilot)
+	reconfig(t, glidein)
 	a.waitFor("bob's job to run with both limits off", func() bool { return a.starts(bobs) > 0 })
 }

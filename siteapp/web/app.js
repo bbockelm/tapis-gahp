@@ -1,8 +1,8 @@
-// Stampede3 Annex: launch HTCondor pilots on TACC's Stampede3 through
+// Stampede3 Annex: launch HTCondor glideins on TACC's Stampede3 through
 // tapis_gahp, from the access point's HTTP API.
 //
 // Plain JavaScript, no build step. The page is served at /site/<id>/ with
-// an injected <base href>, so files of this app (pilot.sh) are fetched by
+// an injected <base href>, so files of this app (glidein.sh) are fetched by
 // relative URL; the API is at /api/v1 on the same origin, authenticated by
 // the session cookie. CSP forbids eval and external scripts.
 (function () {
@@ -11,17 +11,17 @@
   var API = '/api/v1';
   var STORE_KEY = 'tapis-annex.form.v1';
   var MARKER = 'TapisAnnex';
-  // Authorization levels the pilot's token needs at this access point:
+  // Authorization levels the glidein's token needs at this access point:
   // READ to find the schedd in the collector, WRITE for DIRECT_ATTACH,
   // ADVERTISE_STARTD for the startd's ads and CCB registration.
   var TOKEN_SCOPES = ['READ', 'WRITE', 'ADVERTISE_STARTD'];
-  // A pilot may wait in Slurm's queue before it first uses its token.
+  // A glidein may wait in Slurm's queue before it first uses its token.
   var QUEUE_WAIT_ALLOWANCE = 3 * 24 * 3600;
   // HTTP_API_JOB_IDTOKEN_MAX_LIFETIME's default; a server with a lower
   // limit says so and the request is repeated with it.
   var MAX_TOKEN_LIFETIME = 7 * 24 * 3600;
   var TOKEN_FILE = 'idtoken';
-  var LOG_FILE = 'pilot-logs.tar.gz';
+  var LOG_FILE = 'glidein-logs.tar.gz';
   var MAX_NODES = 32;
 
   // Stampede3's queues (TACC user guide): cores per node and the longest
@@ -107,8 +107,13 @@
   // The banner is at the top of the page and Launch is near the bottom,
   // so a message is scrolled into view: one shown off screen reads as a
   // button that did nothing.
-  function showBanner(text, kind) {
+  // The message goes where the user is looking: after near, the part of
+  // the page they just used, or under the header for the page as a
+  // whole.
+  function showBanner(text, kind, near) {
     var b = $('banner');
+    var after = near || document.querySelector('header');
+    if (after && after.nextElementSibling !== b) after.insertAdjacentElement('afterend', b);
     b.textContent = text;
     b.className = 'banner ' + (kind || 'error');
     b.hidden = !text;
@@ -127,7 +132,7 @@
         return what + ': ' + err.message;
       case 403:
         if (/HTTP_API_JOB_IDTOKEN_SCOPES|IDTOKEN/i.test(err.message)) {
-          return what + ': ' + err.message + ' The administrator of this access point has to allow pilot tokens (see the annex documentation).';
+          return what + ': ' + err.message + ' The administrator of this access point has to allow glidein tokens (see the annex documentation).';
         }
         return what + ': ' + err.message;
       case 501:
@@ -381,6 +386,8 @@
     if (acc.scratch) {
       if (!$('scratch').value) $('scratch').value = acc.scratch;
       $('scratch-hint').textContent = 'Your $SCRATCH on Stampede3, read from your account.';
+      // Found, it is one thing fewer to look at.
+      if ($('scratch').value === acc.scratch) $('advanced-grid').insertBefore($('scratch-field'), $('advanced-grid').firstChild);
     }
     var sel = $('project-choice');
     // From taccinfo, with a balance and an expiry, names are spelled as
@@ -473,7 +480,7 @@
       var j = jobs.filter(function (x) { return x.ClusterId + '.' + x.ProcId === id; })[0];
       if (!j) throw new Error('the lookup job ' + id + ' left the queue');
       if (j.JobStatus === 4) return id;
-      if (j.JobStatus === 5 && j.HoldReasonCode !== 16) throw new Error(pilotStatus(j).replace(/^Stopped: /, ''));
+      if (j.JobStatus === 5 && j.HoldReasonCode !== 16) throw new Error(glideinStatus(j).replace(/^Stopped: /, ''));
       if (j.JobStatus === 3) throw new Error('the lookup job was removed');
       if (Date.now() - started > PROBE_TIMEOUT) throw new Error('it took more than ' + PROBE_TIMEOUT / 60000 + ' minutes');
       return new Promise(function (resolve) {
@@ -588,7 +595,7 @@
 
   // ---- access point ----
 
-  // The access point this server submits the user's jobs to: the pilot
+  // The access point this server submits the user's jobs to: the glidein
   // is submitted there, and its token is signed for it. Servers before
   // whoami named it answer nothing, and the user chooses.
   function loadHome() {
@@ -635,7 +642,7 @@
         var sel = $('schedd');
         sel.textContent = '';
         // No guess means no choice: a pool lists many schedds, and the
-        // browser's default, the first, is one the pilot was never meant
+        // browser's default, the first, is one the glidein was never meant
         // for.
         var none = document.createElement('option');
         none.value = '';
@@ -674,8 +681,8 @@
       });
   }
 
-  // The collectors the schedd reports to, as the pilot's --pool. A
-  // schedd advertises them space- or comma-separated; the pilot gets a
+  // The collectors the schedd reports to, as the glidein's --pool. A
+  // schedd advertises them space- or comma-separated; the glidein gets a
   // comma-separated list.
   function poolOf(schedd) {
     return String(schedd.CollectorHost || '')
@@ -697,10 +704,10 @@
     );
   }
 
-  // The pilot's --pool and --ccb. An annex collector accepts the pilot's
-  // token, so it is both; without one, the pilot uses the schedd's
+  // The glidein's --pool and --ccb. An annex collector accepts the glidein's
+  // token, so it is both; without one, the glidein uses the schedd's
   // collectors.
-  function pilotCollectors(f, schedd) {
+  function glideinCollectors(f, schedd) {
     var ccb = f.ccb || annexCollectorOf(schedd);
     return { pool: ccb || poolOf(schedd), ccb: ccb };
   }
@@ -717,7 +724,7 @@
     } else {
       hint.textContent =
         schedd.Name +
-        ' reports to no annex collector (HTCondor\'s feature:HPC_ANNEX). Give one here, or the pilot uses the pool\'s collectors, which must accept your token.';
+        ' reports to no annex collector (HTCondor\'s feature:HPC_ANNEX). Give one here, or the glidein uses the pool\'s collectors, which must accept your token.';
     }
   }
 
@@ -829,7 +836,7 @@
   }
 
   function buildSubmit(f, schedd, service, requestID, owner) {
-    var c = pilotCollectors(f, schedd);
+    var c = glideinCollectors(f, schedd);
     var args = [
       '--schedd', arg(schedd.Name),
       // An annex collector knows the schedd too, as HTCondor's own annex
@@ -846,16 +853,16 @@
     if (f.tarball) args.push('--tarball-url', arg(f.tarball));
     if (f.requireTarget) args.push('--require-target');
     var lines = [
-      '# A Stampede3 annex pilot, from the Stampede3 Annex site app.',
+      '# A Stampede3 annex glidein, from the Stampede3 Annex site app.',
       'universe = grid',
       f.gridtype ? 'grid_resource = tapis ' + f.tenant : 'grid_resource = batch tapis',
-      'executable = pilot.sh',
+      'executable = glidein.sh',
       'arguments = "' + args.join(' ') + '"',
       'transfer_input_files = ' + TOKEN_FILE,
       'transfer_output_files = ' + LOG_FILE,
-      'output = pilot.out',
-      'error = pilot.err',
-      'log = pilot.log',
+      'output = glidein.out',
+      'error = glidein.err',
+      'log = glidein.log',
       'batch_name = ' + f.annex,
       'batch_queue = ' + f.queue,
       'batch_runtime = ' + f.hours * 3600,
@@ -877,24 +884,24 @@
     return lines.join('\n');
   }
 
-  function fetchPilot() {
+  function fetchGlidein() {
     // Relative: the injected <base href> points it at this app's files.
-    return fetch('pilot.sh', { credentials: 'include' }).then(function (res) {
-      if (!res.ok) throw new Error('could not read pilot.sh from this app (HTTP ' + res.status + ')');
+    return fetch('glidein.sh', { credentials: 'include' }).then(function (res) {
+      if (!res.ok) throw new Error('could not read glidein.sh from this app (HTTP ' + res.status + ')');
       return res.blob();
     });
   }
 
-  function uploadPilot(jobID, pilot, lifetime, retried) {
+  function uploadGlidein(jobID, glidein, lifetime, retried) {
     var form = new FormData();
-    form.append('executable', pilot, 'pilot.sh');
+    form.append('executable', glidein, 'glidein.sh');
     form.append('htcondor_idtoken', JSON.stringify({ name: TOKEN_FILE, scopes: TOKEN_SCOPES, lifetime: lifetime }));
     return request('/jobs/' + encodeURIComponent(jobID) + '/input/multipart', { method: 'POST', body: form }).catch(function (err) {
       // A lower HTTP_API_JOB_IDTOKEN_MAX_LIFETIME is named in the refusal.
       var m = err instanceof ApiError && err.status === 400 && /limit of ([0-9]+) seconds/.exec(err.message);
       if (m && !retried) {
         var limit = Number(m[1]);
-        if (limit >= lifetime - QUEUE_WAIT_ALLOWANCE + 3600) return uploadPilot(jobID, pilot, limit, true);
+        if (limit >= lifetime - QUEUE_WAIT_ALLOWANCE + 3600) return uploadGlidein(jobID, glidein, limit, true);
       }
       throw err;
     });
@@ -910,37 +917,42 @@
     );
   }
 
+  // Launch's messages, under the Launch button.
+  function say(text, kind) {
+    showBanner(text, kind, $('launch-actions'));
+  }
+
   function launch(ev) {
     ev.preventDefault();
-    showBanner('');
+    say('');
     var status = $('launch-status');
     var f;
     try {
       f = readForm();
     } catch (e) {
-      showBanner(e.message);
+      say(e.message);
       return;
     }
     if (!SHAPES.owner.test(state.owner)) {
-      showBanner('Your user name cannot be passed to the pilot.');
+      say('Your user name cannot be passed to the glidein.');
       return;
     }
     var schedd = chosenSchedd();
     if (!schedd) {
-      showBanner('Choose the access point (schedd) under Advanced.');
+      say('Choose the access point (schedd) under Advanced.');
       return;
     }
-    if (!SHAPES.schedd.test(schedd.Name) || !SHAPES.pool.test(pilotCollectors(f, schedd).pool)) {
-      showBanner('The access point ' + schedd.Name + ' advertises a name or collector this app cannot pass to the pilot.');
+    if (!SHAPES.schedd.test(schedd.Name) || !SHAPES.pool.test(glideinCollectors(f, schedd).pool)) {
+      say('The access point ' + schedd.Name + ' advertises a name or collector this app cannot pass to the glidein.');
       return;
     }
     var c = state.connector;
     if (!c) {
-      showBanner('This access point has no TACC connector; see the annex documentation.');
+      say('This access point has no TACC connector; see the annex documentation.');
       return;
     }
     if (!SHAPES.service.test(c.credd_service)) {
-      showBanner('The TACC connector has an unexpected credential name: ' + c.credd_service);
+      say('The TACC connector has an unexpected credential name: ' + c.credd_service);
       return;
     }
     saveForm();
@@ -948,7 +960,7 @@
     btn.disabled = true;
     var lifetime = Math.min(f.hours * 3600 + QUEUE_WAIT_ALLOWANCE, MAX_TOKEN_LIFETIME);
     var requestID = 'tacc-' + Date.now().toString(36);
-    var pilot;
+    var glidein;
     var jobIDs = [];
     status.textContent = 'Storing your TACC token…';
     storeToken()
@@ -956,14 +968,14 @@
         throw new Error(explain(err, 'Could not store your TACC token'));
       })
       .then(function () {
-        status.textContent = 'Reading the pilot…';
-        return fetchPilot();
+        status.textContent = 'Reading the glidein…';
+        return fetchGlidein();
       })
       .then(function (blob) {
-        pilot = blob;
-        status.textContent = 'Submitting ' + f.nodes + ' pilot' + (f.nodes > 1 ? 's' : '') + '…';
+        glidein = blob;
+        status.textContent = 'Submitting ' + f.nodes + ' glidein' + (f.nodes > 1 ? 's' : '') + '…';
         return request('/jobs', { method: 'POST', body: JSON.stringify({ submit_file: buildSubmit(f, schedd, c.credd_service, requestID, state.owner) }) }).catch(function (err) {
-          throw new Error(explain(err, 'The access point refused the pilot job'));
+          throw new Error(explain(err, 'The access point refused the glidein job'));
         });
       })
       .then(function (r) {
@@ -971,29 +983,29 @@
         var chain = Promise.resolve();
         jobIDs.forEach(function (id, i) {
           chain = chain.then(function () {
-            status.textContent = 'Sending the pilot and its token to job ' + id + ' (' + (i + 1) + ' of ' + jobIDs.length + ')…';
-            return uploadPilot(id, pilot, lifetime, false);
+            status.textContent = 'Sending the glidein and its token to job ' + id + ' (' + (i + 1) + ' of ' + jobIDs.length + ')…';
+            return uploadGlidein(id, glidein, lifetime, false);
           });
         });
         return chain.catch(function (err) {
           // Jobs that never get their input stay held; take them all away.
           return removeJobs(jobIDs).then(function () {
-            throw new Error(explain(err, 'Could not give the pilot its token') + ' The pilot jobs were removed.');
+            throw new Error(explain(err, 'Could not give the glidein its token') + ' The glidein jobs were removed.');
           });
         });
       })
       .then(function () {
         status.textContent = '';
-        showBanner(
-          'Launched ' + jobIDs.length + ' pilot' + (jobIDs.length > 1 ? 's' : '') + ' (' + jobIDs.join(', ') +
-            '). The first launch also sets up your TACC account, which takes a minute. Nodes join once Stampede3 starts them.',
+        say(
+          'Launched ' + jobIDs.length + ' glidein' + (jobIDs.length > 1 ? 's' : '') + ' (' + jobIDs.join(', ') +
+            '). Each joins this access point as an Execution Point once Stampede3 starts it.',
           'ok'
         );
-        refreshPilots();
+        refreshGlideins();
       })
       .catch(function (err) {
         status.textContent = '';
-        showBanner(err.message || String(err));
+        say(err.message || String(err));
       })
       .then(function () {
         btn.disabled = false;
@@ -1004,7 +1016,7 @@
 
   var ATTRS = ['ClusterId', 'ProcId', 'JobStatus', 'HoldReason', 'HoldReasonCode', 'QDate', 'GridJobId', 'ExitCode', 'TapisAnnexName', 'BatchQueue', 'EnteredCurrentStatus'];
 
-  function pilotStatus(j) {
+  function glideinStatus(j) {
     switch (j.JobStatus) {
       case 1:
         return j.GridJobId ? 'In Stampede3’s queue' : 'Setting up TACC and submitting';
@@ -1013,9 +1025,9 @@
       case 3:
         return 'Being removed';
       case 4:
-        return j.ExitCode === 0 ? 'Finished' : 'Pilot failed (exit ' + j.ExitCode + '); see pilot.err';
+        return j.ExitCode === 0 ? 'Finished' : 'Glidein failed (exit ' + j.ExitCode + '); see glidein.err';
       case 5:
-        if (j.HoldReasonCode === 16) return 'Uploading the pilot';
+        if (j.HoldReasonCode === 16) return 'Uploading the glidein';
         var r = j.HoldReason || 'no reason given';
         if (/log in once over SSH/.test(r)) return 'Stopped: log in to Stampede3 over SSH once, then remove this and launch again. (' + r + ')';
         if (/asking Tapis for your \$SCRATCH/.test(r)) return 'Stopped: your $SCRATCH on Stampede3 could not be found. Run echo $SCRATCH on a login node, fill it in, then remove this and launch again. (' + r + ')';
@@ -1035,16 +1047,16 @@
     return td;
   }
 
-  function refreshPilots() {
+  function refreshGlideins() {
     var params = { constraint: MARKER + ' =?= true', projection: ATTRS.join(','), limit: '200' };
     return request('/jobs?' + query(params))
       .then(function (r) {
         var jobs = (r.jobs || []).slice().sort(function (a, b) {
           return (b.QDate || 0) - (a.QDate || 0) || b.ClusterId - a.ClusterId || a.ProcId - b.ProcId;
         });
-        var body = $('pilots');
+        var body = $('glideins');
         body.textContent = '';
-        $('no-pilots').hidden = jobs.length > 0;
+        $('no-glideins').hidden = jobs.length > 0;
         var names = {};
         jobs.forEach(function (j) {
           var id = j.ClusterId + '.' + j.ProcId;
@@ -1054,7 +1066,7 @@
           cell(tr, 'Annex', j.TapisAnnexName || '');
           cell(tr, 'Queue', j.BatchQueue || '');
           cell(tr, 'Submitted', j.QDate ? new Date(j.QDate * 1000).toLocaleString() : '');
-          cell(tr, 'Status', pilotStatus(j));
+          cell(tr, 'Status', glideinStatus(j));
           var td = cell(tr, '', '');
           if (j.JobStatus !== 3 && j.JobStatus !== 4) {
             var b = document.createElement('button');
@@ -1064,10 +1076,10 @@
             b.addEventListener('click', function () {
               b.disabled = true;
               request('/jobs/' + encodeURIComponent(id), { method: 'DELETE' })
-                .then(refreshPilots)
+                .then(refreshGlideins)
                 .catch(function (err) {
                   b.disabled = false;
-                  showBanner(explain(err, 'Could not remove ' + id));
+                  showBanner(explain(err, 'Could not remove ' + id), '', $('h-glideins'));
                 });
             });
             td.appendChild(b);
@@ -1077,7 +1089,7 @@
         return refreshSlots(Object.keys(names));
       })
       .catch(function (err) {
-        showBanner(explain(err, 'Could not list your pilots'), 'warn');
+        showBanner(explain(err, 'Could not list your glideins'), 'warn');
       });
   }
 
@@ -1135,13 +1147,14 @@
     });
     $('btn-connect').addEventListener('click', connect);
     $('btn-store').addEventListener('click', function () {
-      showBanner('');
+      var near = $('connect-row');
+      showBanner('', '', near);
       storeToken()
         .then(function () {
-          showBanner('Your TACC token is stored for your pilots.', 'ok');
+          showBanner('Your TACC token is stored for your glideins.', 'ok', near);
         })
         .catch(function (err) {
-          showBanner(explain(err, 'Could not store your TACC token'));
+          showBanner(explain(err, 'Could not store your TACC token'), '', near);
         });
     });
     $('btn-refresh-connect').addEventListener('click', function () {
@@ -1167,21 +1180,21 @@
         $('who').textContent = 'Signed in as ' + me.username + '.';
         if (!$('annex').value) $('annex').placeholder = 'tacc-' + state.owner;
         if (!SHAPES.owner.test(state.owner)) {
-          showBanner('Your user name "' + me.username + '" cannot be passed to the pilot.');
+          showBanner('Your user name "' + me.username + '" cannot be passed to the glidein.');
         }
         return Promise.all([
           loadConnectors(saved.connector),
           loadHome().then(function (home) {
             return loadSchedds(saved.schedd, home);
           }),
-          refreshPilots(),
+          refreshGlideins(),
         ]);
       })
       .catch(function (err) {
         showBanner(explain(err, 'Could not reach the access point'));
       });
     window.setInterval(function () {
-      if (!document.hidden) refreshPilots();
+      if (!document.hidden) refreshGlideins();
     }, 15000);
   }
 
