@@ -1034,6 +1034,10 @@
     if (f.project) lines.push('batch_project = ' + f.project);
     lines.push(
       '+remote_RequestCpus = ' + f.cores,
+      // Slurm's --mem. The glidein takes the whole node whatever this
+      // asks; Vista's Slurm records its nodes' memory as 1 MB and refuses
+      // more, and Tapis would otherwise ask for 100.
+      '+remote_RequestMemory = 1',
       '+remote_TapisBaseUrl = ' + adString(f.tenant),
       '+remote_TapisCreddService = ' + adString(service),
       '+remote_TapisSetupFrom = ' + adString(f.from)

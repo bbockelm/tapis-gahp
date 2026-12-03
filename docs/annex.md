@@ -10,7 +10,9 @@ paid from their own TACC allocation. No operator work per user.
 | Vista | `vista-tapis` | Arm (`aarch64`); gh nodes have an NVIDIA GPU | gh, gh-dev, gg |
 
 Queue limits (hours, nodes at once, cores asked of Slurm) are those of the
-Tapis system, which Tapis enforces.
+Tapis system, which Tapis enforces. Each glidein asks Slurm for 1 MB of
+memory and takes the whole node: Vista's Slurm records its nodes' memory
+as 1 MB and refuses any more.
 
 ## How it works
 

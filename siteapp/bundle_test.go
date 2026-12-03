@@ -282,7 +282,7 @@ func TestSubmitFileContract(t *testing.T) {
 		outputs = append(outputs, o.Remote)
 	}
 	if spec.Executable != "glidein.sh" || !slices.Contains(inputs, "idtoken") || !slices.Contains(outputs, "glidein-logs.tar.gz") ||
-		spec.CoresPerNode != 48 || spec.MaxMinutes != 240 || spec.Project != "TG-ABC123" ||
+		spec.CoresPerNode != 48 || spec.MemoryMB != 1 || spec.MaxMinutes != 240 || spec.Project != "TG-ABC123" ||
 		spec.BaseURL != "https://tacc.tapis.io" || spec.CreddService != "webapi-site-tacc" ||
 		spec.SetupFrom != "stampede3-tapis" || spec.SetupRoot != "/scratch/01234/alice" {
 		t.Errorf("spec %+v (inputs %v, outputs %v)", spec, inputs, outputs)
