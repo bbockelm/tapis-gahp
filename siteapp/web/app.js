@@ -104,11 +104,15 @@
 
   // ---- messages ----
 
+  // The banner is at the top of the page and Launch is near the bottom,
+  // so a message is scrolled into view: one shown off screen reads as a
+  // button that did nothing.
   function showBanner(text, kind) {
     var b = $('banner');
     b.textContent = text;
     b.className = 'banner ' + (kind || 'error');
     b.hidden = !text;
+    if (text && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   // What a failed call means, in words the user can act on. The server's
