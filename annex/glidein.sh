@@ -122,6 +122,8 @@ check --idle "$IDLE" '^[0-9]+$'
 [ -z "$CPUS" ] || check --cpus "$CPUS" '^[1-9][0-9]*$'
 [ -z "$MEMORY_MB" ] || check --memory "$MEMORY_MB" '^[1-9][0-9]*$'
 [ -s "$TOKEN" ] || die "no IDTOKEN in '$TOKEN'"
+# Read after the cd into HTCondor's directory.
+case "$TOKEN" in /*) ;; *) TOKEN=$PWD/$TOKEN ;; esac
 
 #
 # When to stop: before the batch job's end (Slurm tells us), else after
@@ -373,10 +375,15 @@ trap 'stop "signal"' TERM INT
 if [ -n "$SHUTDOWN_AT" ]; then
     # In case the master's own DAEMON_SHUTDOWN_FAST has not acted a minute
     # after it should have.
+    # Its sleep is stopped with it: a sleep left behind would keep the
+    # glidein's stdout open until the batch job's end.
     (
         delay=$((SHUTDOWN_AT - $(date +%s) + 60))
         [ "$delay" -gt 0 ] || delay=1
-        sleep "$delay"
+        sleep "$delay" &
+        nap=$!
+        trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+        wait "$nap"
         kill -QUIT "$MASTER" 2>/dev/null || true
     ) &
     WATCHDOG=$!
