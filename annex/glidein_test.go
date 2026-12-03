@@ -8,12 +8,14 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -225,13 +227,7 @@ func TestGlideinTarballChecksum(t *testing.T) {
 	}
 	// A tarball that passes the check and then fails, as it holds no
 	// condor-* directory: what follows the check is not under test.
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	_ = tw.WriteHeader(&tar.Header{Name: "empty/", Typeflag: tar.TypeDir, Mode: 0o755})
-	_ = tw.Close()
-	_ = gz.Close()
-	tarball := buf.Bytes()
+	tarball := tarGz(t, map[string]string{"empty/": ""})
 	sum := sha256.Sum256(tarball)
 	good := hex.EncodeToString(sum[:])
 	const alias = "condor-x86_64_AlmaLinux9-stripped.tar.gz"
@@ -275,5 +271,120 @@ func TestGlideinTarballChecksum(t *testing.T) {
 				t.Errorf("want a failure saying %q; got %v:\n%s", c.want, err, out)
 			}
 		})
+	}
+}
+
+// tarGz is a gzipped tar of files: a name ending in / is a directory, a
+// name under bin/ or sbin/ is executable.
+func tarGz(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		h := &tar.Header{Name: n, Mode: 0o644, Size: int64(len(files[n])), Typeflag: tar.TypeReg}
+		switch {
+		case strings.HasSuffix(n, "/"):
+			h.Typeflag, h.Mode, h.Size = tar.TypeDir, 0o755, 0
+		case strings.Contains(n, "/bin/") || strings.Contains(n, "/sbin/"):
+			h.Mode = 0o755
+		}
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(files[n])); err != nil && h.Size > 0 {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// The whole glidein, as the app launches it (--token idtoken, relative to
+// the job's directory), with a stand-in HTCondor: the token reaches the
+// configuration HTCondor runs from, and the glidein exits with the
+// master's status.
+func TestGlideinRunsHTCondor(t *testing.T) {
+	for _, tool := range []string{"curl", "sha256sum"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+	dir := t.TempDir()
+	seen := filepath.Join(dir, "seen")
+	tarball := tarGz(t, map[string]string{
+		"condor-25.15.15-x86_64_AlmaLinux9-stripped/":     "",
+		"condor-25.15.15-x86_64_AlmaLinux9-stripped/bin/": "",
+		"condor-25.15.15-x86_64_AlmaLinux9-stripped/bin/make-personal-from-tarball": "#!/bin/sh\n" +
+			"mkdir -p local/config.d local/tokens.d && echo personal > local/config.d/00-personal-condor\n",
+		"condor-25.15.15-x86_64_AlmaLinux9-stripped/sbin/": "",
+		// The master records what it was given and exits as told.
+		"condor-25.15.15-x86_64_AlmaLinux9-stripped/sbin/condor_master": "#!/bin/sh\n" +
+			"mkdir -p \"$SEEN\" && cp local/tokens.d/ap.idtoken \"$SEEN/token\" && ls local/config.d > \"$SEEN/config\" && exit 99\n",
+		"condor-25.15.15-x86_64_AlmaLinux9-stripped/condor.sh": "PATH=$PWD/sbin:$PATH; export PATH\n",
+	})
+	sum := sha256.Sum256(tarball)
+	const alias = "condor-x86_64_AlmaLinux9-stripped.tar.gz"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sha256sum.txt":
+			fmt.Fprintf(w, "%s  condor-25.15.15-x86_64_AlmaLinux9-stripped.tar.gz\n", hex.EncodeToString(sum[:]))
+		case "/" + alias:
+			_, _ = w.Write(tarball)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	job := filepath.Join(dir, "job")
+	if err := os.MkdirAll(job, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const token = "header.payload.signature\n"
+	if err := os.WriteFile(filepath.Join(job, "idtoken"), []byte(token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("glidein.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", script, "--token", "idtoken", "--schedd", "ap.example.edu", "--pool", "cm.example.edu",
+		"--owner", "alice", "--lifetime", "3600", "--tarball-url", srv.URL+"/"+alias)
+	cmd.Dir = job
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "SEEN=" + seen,
+		"TAPIS_ANNEX_TARBALL_BASE=" + srv.URL + "/", "TAPIS_ANNEX_CACHE=" + filepath.Join(dir, "cache")}
+	// A process left behind holding the glidein's output open fails the
+	// test rather than hanging it.
+	cmd.WaitDelay = 10 * time.Second
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("glidein.sh exited but left a process holding its output open:\n%s", out)
+	}
+	if err != nil {
+		t.Fatalf("glidein.sh: %v\n%s", err, out)
+	}
+	if got := read(t, filepath.Join(seen, "token")); got != token {
+		t.Errorf("the master's token is %q, want %q", got, token)
+	}
+	config := read(t, filepath.Join(seen, "config"))
+	if strings.Contains(config, "00-personal-condor") || !strings.Contains(config, "00-annex-glidein-base") {
+		t.Errorf("the master's config.d:\n%s", config)
+	}
+	if !strings.Contains(string(out), "HTCondor exited with status 99") {
+		t.Errorf("output:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(job, "glidein-logs.tar.gz")); err != nil {
+		t.Errorf("no glidein-logs.tar.gz: %v", err)
 	}
 }
