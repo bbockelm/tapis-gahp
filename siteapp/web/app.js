@@ -1093,10 +1093,13 @@
       });
   }
 
-  // How many slots the annexes have in the pool right now.
+  // How many slots the annexes have in the pool right now. Glideins
+  // that report to an annex collector are not in the collector this
+  // server queries: say nothing rather than "no nodes".
   function refreshSlots(names) {
     var p = $('slots');
-    if (!names.length) {
+    var schedd = chosenSchedd();
+    if (!names.length || (schedd && annexCollectorOf(schedd))) {
       p.textContent = '';
       return Promise.resolve();
     }
@@ -1129,6 +1132,166 @@
       });
   }
 
+  // ---- test job ----
+
+  // A one-core job only the user's annex can run: it reports where it
+  // ran and the slot it had.
+  var TEST_MARKER = 'TapisAnnexTest';
+  var TEST_FILE = 'annex-test.out';
+  var TEST_SCRIPT = [
+    '#!/bin/sh',
+    '# A test job from the Stampede3 Annex site app.',
+    'echo "Ran on $(hostname -f 2>/dev/null || hostname) as $(id -un) at $(date -u +%Y-%m-%dT%H:%M:%SZ)."',
+    'echo "The node has $(nproc 2>/dev/null || echo some) cores."',
+    'if [ -r "${_CONDOR_MACHINE_AD:-}" ]; then',
+    "    grep -i -E '^(AnnexName|Cpus|Memory) ' \"$_CONDOR_MACHINE_AD\"",
+    'fi',
+    'exit 0',
+    '',
+  ].join('\n');
+
+  function buildTestSubmit(annex) {
+    return [
+      '# A test job for your Stampede3 annex, from the Stampede3 Annex site app.',
+      'universe = vanilla',
+      'executable = annex-test.sh',
+      'output = ' + TEST_FILE,
+      'error = annex-test.err',
+      'log = annex-test.log',
+      'request_cpus = 1',
+      'request_memory = 128MB',
+      'request_disk = 64MB',
+      '+' + TEST_MARKER + ' = true',
+      '+TargetAnnexName = ' + adString(annex),
+      // Also for an access point without HTCondor's annex job transform.
+      'requirements = TARGET.AnnexName =?= ' + adString(annex),
+      'batch_name = annex-test',
+      'queue',
+      '',
+    ].join('\n');
+  }
+
+  function testJobs() {
+    var params = {
+      constraint: TEST_MARKER + ' =?= true',
+      projection: 'ClusterId,ProcId,JobStatus,HoldReason,HoldReasonCode,QDate,RemoteHost,TargetAnnexName',
+      limit: '20',
+    };
+    return request('/jobs?' + query(params)).then(function (r) {
+      return (r.jobs || []).slice().sort(function (a, b) {
+        return (b.QDate || 0) - (a.QDate || 0);
+      });
+    });
+  }
+
+  function setTest(text) {
+    $('test-status').textContent = text;
+  }
+
+  function testAnnex() {
+    var annex = $('annex').value.trim() || 'tacc-' + state.owner;
+    if (!SHAPES.annex.test(annex)) throw new Error('The annex name "' + annex + '" is not valid.');
+    return annex;
+  }
+
+  // Submits a test job, or follows one already in the queue (resume:
+  // only follow), until it finishes, is held or is removed.
+  function runTest(resume) {
+    if (state.testID) {
+      // A second click cancels.
+      var id = state.testID;
+      state.testID = null;
+      setTest('Removing test job ' + id + '…');
+      return removeJobs([id]).then(function () {
+        setTest('Removed test job ' + id + '.');
+        $('btn-test').textContent = 'Run a test job';
+      });
+    }
+    var annex;
+    return testJobs()
+      .then(function (jobs) {
+        var live = jobs.filter(function (j) {
+          return j.JobStatus !== 3;
+        })[0];
+        if (live) return live.ClusterId + '.' + live.ProcId;
+        if (resume) return null;
+        annex = testAnnex();
+        $('test-output').hidden = true;
+        setTest('Submitting a test job…');
+        return request('/jobs', { method: 'POST', body: JSON.stringify({ submit_file: buildTestSubmit(annex) }) }).then(function (r) {
+          var jid = (r.job_ids || [])[0];
+          if (!jid) throw new Error('the access point returned no job');
+          var form = new FormData();
+          form.append('executable', new Blob([TEST_SCRIPT], { type: 'text/x-shellscript' }), 'annex-test.sh');
+          return request('/jobs/' + encodeURIComponent(jid) + '/input/multipart', { method: 'POST', body: form })
+            .catch(function (err) {
+              return removeJobs([jid]).then(function () {
+                throw err;
+              });
+            })
+            .then(function () {
+              return jid;
+            });
+        });
+      })
+      .then(function (jid) {
+        if (!jid) return;
+        state.testID = jid;
+        $('btn-test').textContent = 'Cancel test job';
+        return followTest(jid);
+      })
+      .catch(function (err) {
+        setTest(explain(err, 'Could not run a test job'));
+      });
+  }
+
+  function followTest(id) {
+    if (state.testID !== id) return Promise.resolve();
+    return testJobs().then(function (jobs) {
+      if (state.testID !== id) return;
+      var j = jobs.filter(function (x) {
+        return x.ClusterId + '.' + x.ProcId === id;
+      })[0];
+      var done = function (text) {
+        state.testID = null;
+        $('btn-test').textContent = 'Run a test job';
+        setTest(text);
+      };
+      if (!j || j.JobStatus === 3) return done('Test job ' + id + ' was removed.');
+      if (j.JobStatus === 4) {
+        return getText('/jobs/' + encodeURIComponent(id) + '/stdout')
+          .then(function (text) {
+            $('test-output').textContent = text.trim() || '(no output)';
+            $('test-output').hidden = false;
+            done('Test job ' + id + ' ran on your annex:');
+          })
+          .catch(function (err) {
+            done(explain(err, 'Test job ' + id + ' finished, but its output could not be read'));
+          })
+          .then(function () {
+            return removeJobs([id]);
+          });
+      }
+      if (j.JobStatus === 5 && j.HoldReasonCode !== 16) {
+        return removeJobs([id]).then(function () {
+          done('Test job ' + id + ' was held, and is removed: ' + (j.HoldReason || 'no reason given'));
+        });
+      }
+      setTest(
+        j.JobStatus === 2
+          ? 'Test job ' + id + ' is running on ' + (j.RemoteHost || 'your annex') + '…'
+          : j.JobStatus === 5
+            ? 'Sending test job ' + id + '…'
+            : 'Test job ' + id + ' is waiting for a glidein of annex ' + (j.TargetAnnexName || '') + ' to take it…'
+      );
+      return new Promise(function (resolve) {
+        window.setTimeout(resolve, 5000);
+      }).then(function () {
+        return followTest(id);
+      });
+    });
+  }
+
   // ---- start ----
 
   function init() {
@@ -1146,6 +1309,9 @@
       probeAccount();
     });
     $('btn-connect').addEventListener('click', connect);
+    $('btn-test').addEventListener('click', function () {
+      runTest(false);
+    });
     $('btn-store').addEventListener('click', function () {
       var near = $('connect-row');
       showBanner('', '', near);
@@ -1188,6 +1354,7 @@
             return loadSchedds(saved.schedd, home);
           }),
           refreshGlideins(),
+          runTest(true),
         ]);
       })
       .catch(function (err) {
@@ -1206,6 +1373,10 @@
       parseProbe: parseProbe,
       poolOf: poolOf,
       pickSchedds: pickSchedds,
+      buildTestSubmit: buildTestSubmit,
+      testScript: function () {
+        return TEST_SCRIPT;
+      },
       annexCollectorOf: annexCollectorOf,
       SHAPES: SHAPES,
       QUEUES: QUEUES,
