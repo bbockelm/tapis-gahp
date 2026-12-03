@@ -37,7 +37,7 @@
   var FIELDS = ['scratch', 'project', 'queue', 'nodes', 'hours', 'idle', 'tenant', 'from', 'cores', 'annex', 'ccb', 'tarball'];
   var CHECKS = ['require-target', 'gridtype'];
 
-  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [], home: '' };
+  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [], home: '', glideinErrors: {} };
 
   function $(id) {
     return document.getElementById(id);
@@ -1025,7 +1025,9 @@
       case 3:
         return 'Being removed';
       case 4:
-        return j.ExitCode === 0 ? 'Finished' : 'Glidein failed (exit ' + j.ExitCode + '); see glidein.err';
+        if (j.ExitCode === 0) return 'Finished';
+        var why = state.glideinErrors[j.ClusterId + '.' + j.ProcId];
+        return 'Glidein failed (exit ' + j.ExitCode + ')' + (why ? ': ' + why : '');
       case 5:
         if (j.HoldReasonCode === 16) return 'Uploading the glidein';
         var r = j.HoldReason || 'no reason given';
@@ -1047,6 +1049,35 @@
     return td;
   }
 
+  // Why a glidein failed, from its stderr: its last ERROR line, or its
+  // last line.
+  function glideinError(stderr) {
+    var lines = String(stderr || '')
+      .split(/\r?\n/)
+      .map(function (l) {
+        return l.trim();
+      })
+      .filter(Boolean);
+    var errs = lines.filter(function (l) {
+      return / ERROR: /.test(l);
+    });
+    var line = errs.length ? errs[errs.length - 1].replace(/^.*? ERROR: /, '') : lines[lines.length - 1] || '';
+    return line.length > 300 ? line.slice(0, 300) + '…' : line;
+  }
+
+  function loadGlideinError(id, cellNode, j) {
+    if (id in state.glideinErrors) return;
+    state.glideinErrors[id] = '';
+    getText('/jobs/' + encodeURIComponent(id) + '/stderr')
+      .then(function (text) {
+        state.glideinErrors[id] = glideinError(text);
+        cellNode.textContent = glideinStatus(j);
+      })
+      .catch(function () {
+        /* no stderr to show: the status says it failed */
+      });
+  }
+
   function refreshGlideins() {
     var params = { constraint: MARKER + ' =?= true', projection: ATTRS.join(','), limit: '200' };
     return request('/jobs?' + query(params))
@@ -1066,13 +1097,15 @@
           cell(tr, 'Annex', j.TapisAnnexName || '');
           cell(tr, 'Queue', j.BatchQueue || '');
           cell(tr, 'Submitted', j.QDate ? new Date(j.QDate * 1000).toLocaleString() : '');
-          cell(tr, 'Status', glideinStatus(j));
+          var statusCell = cell(tr, 'Status', glideinStatus(j));
+          if (j.JobStatus === 4 && j.ExitCode !== 0) loadGlideinError(id, statusCell, j);
           var td = cell(tr, '', '');
-          if (j.JobStatus !== 3 && j.JobStatus !== 4) {
+          if (j.JobStatus !== 3) {
             var b = document.createElement('button');
             b.type = 'button';
             b.className = 'secondary';
-            b.textContent = 'Remove';
+            // A finished glidein stays listed until it is cleared.
+            b.textContent = j.JobStatus === 4 ? 'Clear' : 'Remove';
             b.addEventListener('click', function () {
               b.disabled = true;
               request('/jobs/' + encodeURIComponent(id), { method: 'DELETE' })
@@ -1206,6 +1239,7 @@
       parseProbe: parseProbe,
       poolOf: poolOf,
       pickSchedds: pickSchedds,
+      glideinError: glideinError,
       annexCollectorOf: annexCollectorOf,
       SHAPES: SHAPES,
       QUEUES: QUEUES,

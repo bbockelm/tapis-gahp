@@ -206,15 +206,18 @@ What follows:
   **Run only jobs that name this annex**, only such jobs run there.
 - Your allocation is charged for whole nodes from start until the glidein
   exits: after the idle time with no job, or five minutes before its hours
-  are up. **Remove** stops it.
+  are up. **Remove** stops it; **Clear** takes a finished glidein off the
+  list.
 - The glidein's output is `glidein.out` and `glidein.err`; HTCondor's logs come
-  back as `glidein-logs.tar.gz`.
+  back as `glidein-logs.tar.gz`. A failed glidein's row shows the last
+  error from `glidein.err`.
 
 | Status | Meaning |
 |---|---|
 | Setting up TACC and submitting | `tapis_gahp` is preparing your Tapis account or uploading the glidein |
 | In Stampede3's queue | waiting in Slurm |
-| Running on Stampede3 | the node is up; the slot count shows it in the pool |
+| Running on Stampede3 | the node is up and the glidein is running |
+| Glidein failed (exit N): ... | the glidein stopped before or while running HTCondor; the message says why |
 | Stopped: `setting up Tapis for ... log in once over SSH ...` | your account does not exist on Stampede3 yet: log in over SSH once, remove the glidein, launch again |
 | Stopped: `no Tapis credential in the credd ...` | **Store token** (or **Connect TACC** again), then launch again |
 | Stopped: `Tapis job failed: ...` | Slurm or Tapis refused the job: check the allocation and queue |
