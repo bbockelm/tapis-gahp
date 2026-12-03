@@ -22,7 +22,7 @@
 
 set -o errexit -o nounset -o pipefail
 
-DEFAULT_TARBALL_BASE=https://htcss-downloads.chtc.wisc.edu/tarball/current/current/
+DEFAULT_TARBALL_BASE=${TAPIS_ANNEX_TARBALL_BASE:-https://htcss-downloads.chtc.wisc.edu/tarball/current/current/}
 # Shut down this long before the batch job's end, as annex-node.sh does.
 CLEAN_UP_TIME=300
 
@@ -44,8 +44,8 @@ Usage: glidein.sh --schedd NAME --pool HOST[:PORT] --owner USER [options]
   --cpus N             cores to offer (default: all of the node's)
   --memory MB          memory to offer (default: the node's, less 10%)
   --tarball-url URL    HTCondor tarball (default: the current release for this
-                       platform from htcss-downloads.chtc.wisc.edu; also
-                       HTCONDOR_TARBALL_URL)
+                       platform from htcss-downloads.chtc.wisc.edu, or from
+                       TAPIS_ANNEX_TARBALL_BASE; also HTCONDOR_TARBALL_URL)
   --dry-run DIR        write the configuration into DIR and stop
 EOF
 }
@@ -301,11 +301,25 @@ fetch() {
     case "$URL" in
         "$DEFAULT_TARBALL_BASE"*)
             local want got
-            want=$(curl -fsSL --retry 3 "${DEFAULT_TARBALL_BASE}sha256sum.txt" | awk -v f="$(basename "$URL")" '$2 == f || $2 == "*" f {print $1}') || true
-            got=$(sha256sum "$tmp" | awk '{print $1}')
-            if [ -z "$want" ] || [ "$want" != "$got" ]; then
+            # sha256sum.txt names the versioned files
+            # (condor-25.15.15-x86_64_AlmaLinux9-stripped.tar.gz); the URL
+            # is their unversioned alias.
+            want=$(curl -fsSL --retry 3 "${DEFAULT_TARBALL_BASE}sha256sum.txt" | awk -v f="$(basename "$URL")" '
+                {
+                    name = $2
+                    sub(/^\*/, "", name)
+                    alias = name
+                    sub(/^condor-[0-9][0-9.]*-/, "condor-", alias)
+                    if (name == f || alias == f) { print $1; exit }
+                }') || true
+            if [ -z "$want" ]; then
                 rm -f "$tmp"
-                die "$URL does not match its published SHA-256"
+                die "${DEFAULT_TARBALL_BASE}sha256sum.txt lists no checksum for $(basename "$URL")"
+            fi
+            got=$(sha256sum "$tmp" | awk '{print $1}')
+            if [ "$want" != "$got" ]; then
+                rm -f "$tmp"
+                die "$URL does not match its published SHA-256 ($got, published $want)"
             fi
             ;;
     esac

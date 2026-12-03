@@ -574,6 +574,22 @@ process.stdout.write(JSON.stringify(cs.map(c => m.SHAPES[c.shape].test(c.value))
 	}
 }
 
+// A failed glidein's row says why, from its stderr.
+func TestGlideinError(t *testing.T) {
+	for _, c := range []struct{ stderr, want string }{
+		{"2026-12-03T16:20:17Z c454-033 ERROR: https://example.org/condor.tar.gz does not match its published SHA-256\n",
+			"https://example.org/condor.tar.gz does not match its published SHA-256"},
+		{"noise\n2026-12-03T16:20:17Z c1 ERROR: first\nmore noise\n2026-12-03T16:20:18Z c1 ERROR: second\n\n", "second"},
+		{"make-personal-from-tarball: something broke\n\n", "make-personal-from-tarball: something broke"},
+		{"", ""},
+		{strings.Repeat("x", 400), strings.Repeat("x", 300) + "…"},
+	} {
+		if got := appCall(t, "glideinError", c.stderr); got != c.want {
+			t.Errorf("glideinError(%q) = %q, want %q", c.stderr, got, c.want)
+		}
+	}
+}
+
 // The test job runs only on the user's annex, and its script reports
 // where it ran and the slot it had.
 func TestTestJobContract(t *testing.T) {

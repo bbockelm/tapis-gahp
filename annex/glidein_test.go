@@ -3,8 +3,14 @@
 package annex
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,5 +212,68 @@ func TestGlideinRefuses(t *testing.T) {
 		"--token", filepath.Join(t.TempDir(), "none"), "--dry-run", t.TempDir())
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "no IDTOKEN") {
 		t.Errorf("missing token: %v %s", err, out)
+	}
+}
+
+// The default tarball is checked against the release's sha256sum.txt,
+// which names the versioned file the unversioned URL is an alias of.
+func TestGlideinTarballChecksum(t *testing.T) {
+	for _, tool := range []string{"curl", "sha256sum"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+	// A tarball that passes the check and then fails, as it holds no
+	// condor-* directory: what follows the check is not under test.
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = tw.WriteHeader(&tar.Header{Name: "empty/", Typeflag: tar.TypeDir, Mode: 0o755})
+	_ = tw.Close()
+	_ = gz.Close()
+	tarball := buf.Bytes()
+	sum := sha256.Sum256(tarball)
+	good := hex.EncodeToString(sum[:])
+	const alias = "condor-x86_64_AlmaLinux9-stripped.tar.gz"
+
+	for _, c := range []struct {
+		name, sums, want string
+	}{
+		{"versioned name", "0000  condor-25.15.15-aarch64_AlmaLinux9-stripped.tar.gz\n" + good + "  condor-25.15.15-x86_64_AlmaLinux9-stripped.tar.gz\n", "holds no condor-* directory"},
+		{"binary-mode name", good + " *" + alias + "\n", "holds no condor-* directory"},
+		{"wrong sum", strings.Repeat("0", 64) + "  condor-25.15.15-x86_64_AlmaLinux9-stripped.tar.gz\n", "does not match its published SHA-256"},
+		{"other platform only", good + "  condor-25.15.15-x86_64_AlmaLinux10-stripped.tar.gz\n", "lists no checksum for " + alias},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/sha256sum.txt":
+					fmt.Fprint(w, c.sums)
+				case "/" + alias:
+					_, _ = w.Write(tarball)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			tok := filepath.Join(dir, "idtoken")
+			if err := os.WriteFile(tok, []byte("header.payload.signature\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script, err := filepath.Abs("glidein.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", script, "--token", tok, "--schedd", "ap.example.edu", "--pool", "cm.example.edu",
+				"--owner", "alice", "--tarball-url", srv.URL+"/"+alias)
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir,
+				"TAPIS_ANNEX_TARBALL_BASE=" + srv.URL + "/", "TAPIS_ANNEX_CACHE=" + filepath.Join(dir, "cache")}
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), c.want) {
+				t.Errorf("want a failure saying %q; got %v:\n%s", c.want, err, out)
+			}
+		})
 	}
 }
