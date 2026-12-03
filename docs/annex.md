@@ -13,8 +13,7 @@ their own TACC allocation. No operator work per user.
 2. **Launch** submits one grid-universe job per node, as the user:
    `grid_resource = batch tapis`, `+remote_TapisCreddService =
    "webapi-site-tacc"`, `+remote_TapisSetupFrom = "stampede3-tapis"`,
-   `+remote_TapisSetupRoot = "<the user's $SCRATCH>"`, `+TapisAnnex =
-   true`. The executable is `pilot.sh`, from the app's bundle. The input
+   `+TapisAnnex = true`. The executable is `pilot.sh`, from the app's bundle. The input
    upload asks the server to mint an HTCondor IDTOKEN for the user into the
    job's sandbox (`htcondor_idtoken`).
 3. On the first job, `tapis_gahp` makes the user's Tapis execution system
@@ -166,18 +165,26 @@ submits `grid_resource = tapis https://tacc.tapis.io` instead.
 
 1. **Log in to Stampede3 over SSH once** (with MFA). TACC's key service
    can make the key Tapis uses only for an account that exists there.
-2. On a login node, `echo $SCRATCH` gives your scratch directory, and
-   `/usr/local/etc/taccinfo` your allocations.
-3. In the app, **Connect TACC** opens TACC's page in a new window; approve
+2. In the app, **Connect TACC** opens TACC's page in a new window; approve
    it, then come back. **Store token** puts a short-lived token in the
    AP's credential store; **Launch** does it too.
-4. Fill in your `$SCRATCH`, allocation, queue, nodes and hours, and
-   **Launch**. Each node is one pilot job.
+3. The app then looks up your account, in about a minute: a job on a
+   Stampede3 login node (a Tapis FORK job, outside Slurm, so nothing is
+   charged) reports your `$SCRATCH` and, from `taccinfo`, your
+   allocations with their balances. **Look up my allocations again**
+   repeats it.
+4. Choose the allocation, queue, nodes and hours, and **Launch**. Each
+   node is one pilot job. The form is remembered in this browser.
 
 What follows:
 
-- The first launch makes your Tapis system `stampede3-<you>`, its SSH key
-  and the runner app, under `$SCRATCH`; later launches reuse them.
+- The lookup makes your Tapis system `stampede3-<you>`, its SSH key
+  and the runner app, under `$SCRATCH`; later launches reuse them. It
+  also makes `stampede3-<you>-root`, rooted at `/`, which Tapis uses to
+  find `$SCRATCH` before your system exists.
+- If the lookup fails, it says why under **Connect TACC**; the scratch and
+  allocation fields can then be filled in by hand (`echo $SCRATCH` and
+  `/usr/local/etc/taccinfo` on a login node).
 - The pilot waits in Stampede3's queue, then joins this AP. Your idle jobs
   that fit run on it, one node's cores and memory shared among them. Only
   your jobs run there.

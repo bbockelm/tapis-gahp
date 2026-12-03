@@ -104,11 +104,15 @@
 
   // ---- messages ----
 
+  // The banner is at the top of the page and Launch is near the bottom,
+  // so a message is scrolled into view: one shown off screen reads as a
+  // button that did nothing.
   function showBanner(text, kind) {
     var b = $('banner');
     b.textContent = text;
     b.className = 'banner ' + (kind || 'error');
     b.hidden = !text;
+    if (text && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   // What a failed call means, in words the user can act on. The server's
@@ -155,8 +159,15 @@
     return saved;
   }
 
+  // Called on every edit, so a value is kept on top of what was stored
+  // before: the access point and connector lists may not have loaded yet.
   function saveForm() {
     var v = {};
+    try {
+      v = JSON.parse(window.localStorage.getItem(STORE_KEY) || '{}') || {};
+    } catch (e) {
+      v = {};
+    }
     FIELDS.forEach(function (f) {
       v[f] = $(f).value;
     });
@@ -205,7 +216,7 @@
         }
         state.connector = chosen;
         if (chosen) pick.value = chosen.id;
-        return showConnection();
+        return showConnection().then(accountAfterConnect);
       })
       .catch(function (err) {
         setPill('Unknown', 'warn');
@@ -272,6 +283,284 @@
     });
   }
 
+  // ---- your TACC account: $SCRATCH and allocations ----
+  //
+  // probe.sh runs as a Tapis FORK job on a Stampede3 login node, outside
+  // Slurm, so it charges nothing. Submitting it also sets up the user's
+  // Tapis system, so the first launch afterwards needs nothing typed.
+
+  var ACCOUNT_KEY = 'tapis-annex.account.v1';
+  var PROBE_MARKER = 'TapisAnnexProbe';
+  var PROBE_FILE = 'probe.out';
+  var PROBE_TIMEOUT = 10 * 60 * 1000;
+
+  // What probe.sh prints: scratch=<path> and
+  // allocation=<name>|<SUs>|<expires>. Anything else, or a value of the
+  // wrong shape, is ignored.
+  function parseProbe(text) {
+    var out = { scratch: '', allocations: [] };
+    String(text || '')
+      .split(/\r?\n/)
+      .forEach(function (line) {
+        var m = /^scratch=(.*)$/.exec(line);
+        if (m) {
+          var s = m[1].trim().replace(/\/+$/, '');
+          if (SHAPES.scratch.test(s)) out.scratch = s;
+          return;
+        }
+        m = /^allocation=([^|]*)\|([^|]*)\|(.*)$/.exec(line);
+        if (!m) return;
+        var name = m[1].trim();
+        if (!name || !SHAPES.project.test(name)) return;
+        if (out.allocations.some(function (a) { return a.name === name; })) return;
+        out.allocations.push({ name: name, sus: m[2].trim(), expires: m[3].trim() });
+      });
+    return out;
+  }
+
+  function buildProbeSubmit(f, service) {
+    var lines = [
+      '# Looks up your Stampede3 $SCRATCH and allocations, for the Stampede3 Annex site app.',
+      '# A Tapis FORK job: it runs on a login node and charges no allocation.',
+      'universe = grid',
+      f.gridtype ? 'grid_resource = tapis ' + f.tenant : 'grid_resource = batch tapis',
+      'executable = probe.sh',
+      'output = ' + PROBE_FILE,
+      'error = probe.err',
+      'log = probe.log',
+      'batch_name = tacc-account',
+      'batch_runtime = 300',
+      '+remote_TapisJobType = "FORK"',
+      '+remote_TapisBaseUrl = ' + adString(f.tenant),
+      '+remote_TapisCreddService = ' + adString(service),
+      '+remote_TapisSetupFrom = ' + adString(f.from),
+    ];
+    if (f.scratch) lines.push('+remote_TapisSetupRoot = ' + adString(f.scratch));
+    lines.push('+' + PROBE_MARKER + ' = true', 'queue', '');
+    return lines.join('\n');
+  }
+
+  function accountKey() {
+    return state.owner + ' ' + (state.connector ? state.connector.id : '');
+  }
+
+  function loadAccount() {
+    try {
+      var all = JSON.parse(window.localStorage.getItem(ACCOUNT_KEY) || '{}') || {};
+      return all[accountKey()] || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveAccount(acc) {
+    try {
+      var all = JSON.parse(window.localStorage.getItem(ACCOUNT_KEY) || '{}') || {};
+      all[accountKey()] = acc;
+      window.localStorage.setItem(ACCOUNT_KEY, JSON.stringify(all));
+    } catch (e) {
+      /* private window or storage disabled: looked up again next time */
+    }
+  }
+
+  function setAccountStatus(text) {
+    $('account-status').textContent = text;
+  }
+
+  function allocationLabel(a) {
+    var parts = [];
+    if (a.sus !== '') parts.push(a.sus + ' SUs');
+    if (a.expires !== '') parts.push('expires ' + a.expires);
+    return a.name + (parts.length ? ' — ' + parts.join(', ') : '');
+  }
+
+  // Shows what the probe found: $SCRATCH in its field, and the
+  // allocations as a choice, preselected when there is one.
+  function applyAccount(acc) {
+    if (!acc) return;
+    if (acc.scratch) {
+      if (!$('scratch').value) $('scratch').value = acc.scratch;
+      $('scratch-hint').textContent = 'Your $SCRATCH on Stampede3, read from your account.';
+    }
+    var sel = $('project-choice');
+    var allocs = acc.allocations || [];
+    if (!allocs.length) return;
+    sel.textContent = '';
+    var current = $('project').value;
+    var known = allocs.some(function (a) { return a.name.toLowerCase() === current.toLowerCase(); });
+    if (allocs.length > 1 && !known) {
+      var none = document.createElement('option');
+      none.value = '';
+      none.textContent = 'Choose the allocation to charge…';
+      sel.appendChild(none);
+    }
+    allocs.forEach(function (a) {
+      var o = document.createElement('option');
+      o.value = a.name;
+      o.textContent = allocationLabel(a);
+      sel.appendChild(o);
+    });
+    var other = document.createElement('option');
+    other.value = '\u0000other';
+    other.textContent = 'Another charge code…';
+    sel.appendChild(other);
+    if (known) {
+      sel.value = allocs.filter(function (a) { return a.name.toLowerCase() === current.toLowerCase(); })[0].name;
+    } else if (current) {
+      sel.value = '\u0000other';
+    } else {
+      sel.value = allocs.length === 1 ? allocs[0].name : '';
+    }
+    sel.hidden = false;
+    syncAllocation();
+    $('project-hint').textContent =
+      allocs.length === 1 ? 'Your only allocation on Stampede3.' : 'Your allocations on Stampede3, with what is left.';
+  }
+
+  function syncAllocation() {
+    var sel = $('project-choice');
+    if (sel.hidden) return;
+    var other = sel.value === '\u0000other';
+    $('project').hidden = !other;
+    if (!other) $('project').value = sel.value;
+  }
+
+  function getText(path) {
+    return fetch(API + path, { credentials: 'include' }).then(function (res) {
+      return res.text().then(function (text) {
+        if (!res.ok) throw new ApiError(res.status, text || 'HTTP ' + res.status);
+        return text;
+      });
+    });
+  }
+
+  function probeJobs() {
+    var params = { constraint: PROBE_MARKER + ' =?= true', projection: 'ClusterId,ProcId,JobStatus,HoldReason,HoldReasonCode,QDate', limit: '20' };
+    return request('/jobs?' + query(params)).then(function (r) {
+      return (r.jobs || []).slice().sort(function (a, b) {
+        return (b.QDate || 0) - (a.QDate || 0);
+      });
+    });
+  }
+
+  function waitForProbe(id, started) {
+    return probeJobs().then(function (jobs) {
+      var j = jobs.filter(function (x) { return x.ClusterId + '.' + x.ProcId === id; })[0];
+      if (!j) throw new Error('the lookup job ' + id + ' left the queue');
+      if (j.JobStatus === 4) return id;
+      if (j.JobStatus === 5 && j.HoldReasonCode !== 16) throw new Error(pilotStatus(j).replace(/^Stopped: /, ''));
+      if (j.JobStatus === 3) throw new Error('the lookup job was removed');
+      if (Date.now() - started > PROBE_TIMEOUT) throw new Error('it took more than ' + PROBE_TIMEOUT / 60000 + ' minutes');
+      return new Promise(function (resolve) {
+        window.setTimeout(resolve, 5000);
+      }).then(function () {
+        return waitForProbe(id, started);
+      });
+    });
+  }
+
+  function probeForm() {
+    var f = {
+      tenant: ($('tenant').value.trim() || 'https://tacc.tapis.io').replace(/\/+$/, ''),
+      from: $('from').value.trim() || 'stampede3-tapis',
+      scratch: $('scratch').value.trim().replace(/\/+$/, ''),
+      gridtype: $('gridtype').checked,
+    };
+    need('tenant', f.tenant, 'The Tapis tenant');
+    need('from', f.from, 'The system to copy');
+    if (f.scratch) need('scratch', f.scratch, 'The $SCRATCH directory');
+    return f;
+  }
+
+  // Looks the account up: picks up a lookup still running from an
+  // earlier visit, or submits one.
+  function probeAccount() {
+    if (state.probing) return state.probing;
+    var c = state.connector;
+    if (!c || !c.connected || !SHAPES.service.test(c.credd_service || '')) return Promise.resolve();
+    $('btn-account').hidden = true;
+    setAccountStatus('Looking up your Stampede3 account (about a minute; no allocation is charged)…');
+    var started = Date.now();
+    var id;
+    state.probing = probeJobs()
+      .then(function (jobs) {
+        var running = jobs.filter(function (j) { return j.JobStatus === 1 || j.JobStatus === 2 || j.JobStatus === 4; })[0];
+        if (running) return running.ClusterId + '.' + running.ProcId;
+        var f = probeForm();
+        return storeToken()
+          .catch(function (err) {
+            throw new Error(explain(err, 'Could not store your TACC token'));
+          })
+          .then(function () {
+            return fetch('probe.sh', { credentials: 'include' });
+          })
+          .then(function (res) {
+            if (!res.ok) throw new Error('could not read probe.sh from this app (HTTP ' + res.status + ')');
+            return res.blob();
+          })
+          .then(function (blob) {
+            return request('/jobs', { method: 'POST', body: JSON.stringify({ submit_file: buildProbeSubmit(f, c.credd_service) }) }).then(function (r) {
+              var jid = (r.job_ids || [])[0];
+              if (!jid) throw new Error('the access point returned no job');
+              var form = new FormData();
+              form.append('executable', blob, 'probe.sh');
+              return request('/jobs/' + encodeURIComponent(jid) + '/input/multipart', { method: 'POST', body: form })
+                .catch(function (err) {
+                  return removeJobs([jid]).then(function () {
+                    throw err;
+                  });
+                })
+                .then(function () {
+                  return jid;
+                });
+            });
+          });
+      })
+      .then(function (jid) {
+        id = jid;
+        return waitForProbe(id, started);
+      })
+      .then(function () {
+        return getText('/jobs/' + encodeURIComponent(id) + '/stdout');
+      })
+      .then(function (text) {
+        var acc = parseProbe(text);
+        acc.at = Date.now();
+        saveAccount(acc);
+        applyAccount(acc);
+        saveForm();
+        var n = acc.allocations.length;
+        setAccountStatus(
+          'Found ' + (acc.scratch ? 'your $SCRATCH and ' : '') + n + ' allocation' + (n === 1 ? '' : 's') + ' on Stampede3.'
+        );
+        return removeJobs([id]);
+      })
+      .catch(function (err) {
+        setAccountStatus('Could not look up your Stampede3 account: ' + (err.message || String(err)));
+        if (id) return removeJobs([id]);
+      })
+      .then(function () {
+        state.probing = null;
+        $('btn-account').hidden = false;
+      });
+    return state.probing;
+  }
+
+  // After the connection is known: show what was found before, or look
+  // it up the first time.
+  function accountAfterConnect() {
+    var c = state.connector;
+    if (!c || !c.connected) return;
+    var acc = loadAccount();
+    if (acc) {
+      applyAccount(acc);
+      if (acc.at) setAccountStatus('Read from your Stampede3 account on ' + new Date(acc.at).toLocaleDateString() + '.');
+      $('btn-account').hidden = false;
+      return;
+    }
+    probeAccount();
+  }
+
   // ---- access point ----
 
   function loadSchedds(preferred) {
@@ -284,6 +573,13 @@
         state.schedds = ads;
         var sel = $('schedd');
         sel.textContent = '';
+        // No guess means no choice: a pool lists many schedds, and the
+        // browser's default, the first, is one the pilot was never meant
+        // for.
+        var none = document.createElement('option');
+        none.value = '';
+        none.textContent = 'Choose the access point…';
+        sel.appendChild(none);
         ads.forEach(function (a) {
           var o = document.createElement('option');
           o.value = a.Name;
@@ -298,7 +594,11 @@
           return String(a.Machine || '').toLowerCase() === host || String(a.Name).toLowerCase().split('@').pop() === host;
         })[0];
         guess = guess || (ads.length === 1 ? ads[0] : null);
-        if (guess) sel.value = guess.Name;
+        sel.value = guess ? guess.Name : '';
+        if (!guess && ads.length) {
+          var more = sel.closest('details');
+          if (more) more.open = true;
+        }
         if (!ads.length) showBanner('No access point (schedd) is advertised to the collector; launching needs one.', 'warn');
       })
       .catch(function (err) {
@@ -306,10 +606,14 @@
       });
   }
 
-  // The collector the schedd reports to, as the pilot's --pool: a list
-  // of collectors loses its spaces.
+  // The collectors the schedd reports to, as the pilot's --pool. A
+  // schedd advertises them space- or comma-separated; the pilot gets a
+  // comma-separated list.
   function poolOf(schedd) {
-    return String(schedd.CollectorHost || '').replace(/\s+/g, '');
+    return String(schedd.CollectorHost || '')
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .join(',');
   }
 
   function chosenSchedd() {
@@ -357,10 +661,11 @@
     tenant: /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/?$/,
     from: /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
     annex: /^[A-Za-z0-9._-]+$/,
-    ccb: /^[A-Za-z0-9.:,_-]*$/,
+    // \[ and \]: an IPv6 address. (In JavaScript, [] is an empty class.)
+    ccb: /^[\[\]A-Za-z0-9._:<>?&=,-]*$/,
     tarball: /^(https?:\/\/[A-Za-z0-9._~:\/?#@!&()*+,;=%-]+)?$/,
     schedd: /^[A-Za-z0-9._@:-]+$/,
-    pool: /^[][A-Za-z0-9._:<>?&=,-]+$/,
+    pool: /^[\[\]A-Za-z0-9._:<>?&=,-]+$/,
     owner: /^[A-Za-z0-9._-]+$/,
     service: /^[A-Za-z0-9._-]+$/,
   };
@@ -394,8 +699,10 @@
       requireTarget: $('require-target').checked,
       gridtype: $('gridtype').checked,
     };
-    if (!f.scratch) throw new Error('Give your $SCRATCH directory on Stampede3 (run echo $SCRATCH there).');
-    need('scratch', f.scratch, 'The $SCRATCH directory');
+    // Needed only to make the user's Tapis system; once it exists,
+    // tapis_gahp reads the directory from it.
+    if (f.scratch) need('scratch', f.scratch, 'The $SCRATCH directory');
+    if (!$('project-choice').hidden && $('project-choice').value === '') throw new Error('Choose the allocation to charge.');
     need('project', f.project, 'The allocation');
     need('tenant', f.tenant, 'The Tapis tenant');
     need('from', f.from, 'The system to copy');
@@ -419,7 +726,10 @@
   function buildSubmit(f, schedd, service, requestID, owner) {
     var args = [
       '--schedd', arg(schedd.Name),
-      '--pool', arg(poolOf(schedd)),
+      // An annex collector knows the schedd too, as HTCondor's own annex
+      // assumes (ANNEX_COLLECTOR), and is where the pilot's token is
+      // accepted.
+      '--pool', arg(f.ccb || poolOf(schedd)),
       '--owner', arg(owner),
       '--token', TOKEN_FILE,
       '--annex-name', arg(f.annex),
@@ -450,8 +760,10 @@
       '+remote_RequestCpus = ' + f.cores,
       '+remote_TapisBaseUrl = ' + adString(f.tenant),
       '+remote_TapisCreddService = ' + adString(service),
-      '+remote_TapisSetupFrom = ' + adString(f.from),
-      '+remote_TapisSetupRoot = ' + adString(f.scratch),
+      '+remote_TapisSetupFrom = ' + adString(f.from)
+    );
+    if (f.scratch) lines.push('+remote_TapisSetupRoot = ' + adString(f.scratch));
+    lines.push(
       '+' + MARKER + ' = true',
       '+TapisAnnexName = ' + adString(f.annex),
       'queue ' + f.nodes,
@@ -601,6 +913,7 @@
         if (j.HoldReasonCode === 16) return 'Uploading the pilot';
         var r = j.HoldReason || 'no reason given';
         if (/log in once over SSH/.test(r)) return 'Stopped: log in to Stampede3 over SSH once, then remove this and launch again. (' + r + ')';
+        if (/asking Tapis for your \$SCRATCH/.test(r)) return 'Stopped: your $SCRATCH on Stampede3 could not be found. Run echo $SCRATCH on a login node, fill it in, then remove this and launch again. (' + r + ')';
         return 'Stopped: ' + r;
       case 6:
         return 'Copying logs back';
@@ -706,6 +1019,14 @@
     fillQueues(saved);
     $('queue').addEventListener('change', queueChanged);
     $('form').addEventListener('submit', launch);
+    // Remembered as it is typed, not only on a launch that got past every
+    // check.
+    $('project-choice').addEventListener('change', syncAllocation);
+    $('form').addEventListener('input', saveForm);
+    $('form').addEventListener('change', saveForm);
+    $('btn-account').addEventListener('click', function () {
+      probeAccount();
+    });
     $('btn-connect').addEventListener('click', connect);
     $('btn-store').addEventListener('click', function () {
       showBanner('');
@@ -754,7 +1075,15 @@
 
   if (typeof module === 'object' && module.exports) {
     // Loaded by the bundle's tests under node, not by a browser.
-    module.exports = { buildSubmit: buildSubmit, poolOf: poolOf, SHAPES: SHAPES, QUEUES: QUEUES, TOKEN_SCOPES: TOKEN_SCOPES };
+    module.exports = {
+      buildSubmit: buildSubmit,
+      buildProbeSubmit: buildProbeSubmit,
+      parseProbe: parseProbe,
+      poolOf: poolOf,
+      SHAPES: SHAPES,
+      QUEUES: QUEUES,
+      TOKEN_SCOPES: TOKEN_SCOPES,
+    };
   } else if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else {

@@ -55,6 +55,7 @@ func testCmd(ctx context.Context, args []string) error {
 	gahpPath := fs.String("gahp", "", "tapis_gahp to run (default: TAPIS_GAHP from the HTCondor configuration, else /usr/libexec/condor/tapis_gahp)")
 	timeout := fs.Duration("timeout", 2*time.Hour, "give up (and remove the job) after this long, queue wait included")
 	keep := fs.Bool("keep", false, "keep the test's directory and GAHP log")
+	fork := fs.Bool("fork", false, "run the job as a Tapis FORK job, on the host's login node outside the batch scheduler: no allocation is charged")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, `usage: htcondor-tapis test [flags]
 
@@ -197,6 +198,9 @@ flags:`)
 	}
 	if *cpus > 0 {
 		ad.InsertAttr("RequestCpus", int64(*cpus))
+	}
+	if *fork {
+		set("TapisJobType", "FORK")
 	}
 	set("TapisBaseUrl", base)
 	set("TapisExecSystemId", *system)

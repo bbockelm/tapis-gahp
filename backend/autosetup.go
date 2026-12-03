@@ -104,13 +104,11 @@ func (b *Backend) ensureSetup(ctx context.Context, from, root, user, system, app
 			o.RootDir = have.RootDir
 		}
 	case tapis.IsNotFound(err):
-		if root == "" {
-			return fmt.Errorf("%s: system %s does not exist, and making it needs its root directory: set +remote_TapisSetupRoot to your $SCRATCH on the system", what, system)
-		}
+		// setup.Run finds $SCRATCH when root is empty.
 	default:
 		return fmt.Errorf("%s: reading system %s: %w", what, system, err)
 	}
-	if o.RootDir == "" {
+	if err == nil && o.RootDir == "" {
 		return fmt.Errorf("%s: system %s has no rootDir; set +remote_TapisSetupRoot", what, system)
 	}
 	if _, err := setup.Run(ctx, b.c, o); err != nil {

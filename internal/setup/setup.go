@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/bbockelm/tapis-gahp/internal/runnerapp"
 	"github.com/bbockelm/tapis-gahp/tapis"
@@ -31,7 +32,8 @@ type Options struct {
 	From string
 	Host string
 	// RootDir is the system's rootDir: the user's scratch, so job and app
-	// paths stay inside it.
+	// paths stay inside it. Empty takes an existing system's, or, for a
+	// new system, the $SCRATCH DiscoverRoot finds.
 	RootDir string
 	// Queue is the default logical queue (default: From's).
 	Queue string
@@ -75,8 +77,8 @@ func (o *Options) Defaults() {
 // Run does every step: system, credential, access check, app.
 func Run(ctx context.Context, c *tapis.Client, o Options) (*Result, error) {
 	o.Defaults()
-	if o.User == "" || o.System == "" || o.RootDir == "" {
-		return nil, errors.New("setup needs the user, a system (or --from), and the root directory")
+	if o.User == "" || o.System == "" {
+		return nil, errors.New("setup needs the user and a system (or --from)")
 	}
 	if err := ensureSystem(ctx, c, &o); err != nil {
 		return nil, err
@@ -114,6 +116,13 @@ func ensureSystem(ctx context.Context, c *tapis.Client, o *Options) error {
 		return checkSystem(have, o)
 	case !tapis.IsNotFound(err):
 		return fmt.Errorf("reading system %s: %w", o.System, err)
+	}
+	if o.RootDir == "" {
+		root, err := DiscoverRoot(ctx, c, o)
+		if err != nil {
+			return err
+		}
+		o.RootDir = root
 	}
 	def, err := systemDefinition(ctx, c, o)
 	if err != nil {
@@ -189,7 +198,10 @@ func checkSystem(sys map[string]any, o *Options) error {
 	if sys["canRunBatch"] != true {
 		problems = append(problems, "canRunBatch is not true")
 	}
-	if root, _ := sys["rootDir"].(string); root != o.RootDir && strings.TrimRight(root, "/") != strings.TrimRight(o.RootDir, "/") {
+	root, _ := sys["rootDir"].(string)
+	if o.RootDir == "" {
+		o.RootDir = root
+	} else if root != o.RootDir && strings.TrimRight(root, "/") != strings.TrimRight(o.RootDir, "/") {
 		problems = append(problems, fmt.Sprintf("its rootDir is %v, not %s", sys["rootDir"], o.RootDir))
 	}
 	if len(problems) > 0 {
@@ -206,6 +218,13 @@ func missingCredential(err error) bool {
 
 // ensureAccess lists the root directory, creating the user's TMS
 // credential first if the system has none.
+// How long ensureAccess waits, doubling, for a new credential to be
+// used: about a minute in all.
+var (
+	credentialWait    = 2 * time.Second
+	credentialWaitMax = 32 * time.Second
+)
+
 func ensureAccess(ctx context.Context, c *tapis.Client, o *Options) error {
 	_, err := c.ListFiles(ctx, o.System, "")
 	if err == nil {
@@ -220,7 +239,20 @@ func ensureAccess(ctx context.Context, c *tapis.Client, o *Options) error {
 		return fmt.Errorf("creating your SSH credential on %s with TACC's key service (the system's defaultAuthnMethod must be TMS_KEYS, and your account on the host must exist: log in once over SSH): %w", o.System, err)
 	}
 	o.logf("created an SSH credential for %s on %s", o.User, o.System)
-	if _, err := c.ListFiles(ctx, o.System, ""); err != nil {
+	// Tapis can go on answering "missing credentials" for a little while
+	// after one is made, having just failed without it.
+	for wait := credentialWait; ; wait *= 2 {
+		_, err = c.ListFiles(ctx, o.System, "")
+		if err == nil || !missingCredential(err) || wait > credentialWaitMax {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("listing %s on %s with the new credential: %w", o.RootDir, o.System, err)
 	}
 	o.logf("Tapis can reach %s as %s", o.System, o.User)

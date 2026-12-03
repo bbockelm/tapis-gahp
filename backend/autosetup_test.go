@@ -1,9 +1,12 @@
 package backend_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,14 +31,26 @@ type setupTenant struct {
 	url     string
 	mu      sync.Mutex
 	creates map[string]int
+	// submits are the bodies of the job submissions, in order.
+	submits []map[string]any
 }
 
-func newSetupTenant(t *testing.T) *setupTenant {
+// newSetupTenant makes the tenant. hostEnv, if given, is the environment
+// HOST_EVAL reads on the host (by default, nothing is set).
+func newSetupTenant(t *testing.T, hostEnv ...map[string]string) *setupTenant {
 	t.Helper()
+	env := map[string]string{}
+	if len(hostEnv) > 0 {
+		env = hostEnv[0]
+	}
 	tn := testenv.New(t, minitapis.Config{
 		StepDelay: 5 * time.Millisecond, RequireCredentials: true,
 		Users:     map[string]string{"alice": "secret", "bob": "secret"},
 		NoAccount: []string{"bob@bighpc.example.org"},
+		LookupEnv: func(name string) (string, bool) {
+			v, ok := env[name]
+			return v, ok
+		},
 	})
 	if err := tn.CreateSystemJSON("admin", []byte(`{"id":"bighpc-tapis","systemType":"LINUX","host":"bighpc.example.org",
 		"defaultAuthnMethod":"PKI_KEYS","rootDir":"/","canExec":true,"jobWorkingDir":"tapis/${JobUUID}",
@@ -51,6 +66,14 @@ func newSetupTenant(t *testing.T) *setupTenant {
 			case r.URL.Path == "/v3/systems", r.URL.Path == "/v3/apps", strings.HasPrefix(r.URL.Path, "/v3/systems/credential/"):
 				st.mu.Lock()
 				st.creates[r.URL.Path]++
+				st.mu.Unlock()
+			case r.URL.Path == "/v3/jobs/submit":
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				var m map[string]any
+				_ = json.Unmarshal(body, &m)
+				st.mu.Lock()
+				st.submits = append(st.submits, m)
 				st.mu.Unlock()
 			}
 		}
@@ -166,6 +189,23 @@ func testAutoSetup(t *testing.T, st *setupTenant, cs []*blah.Client) {
 	if got := st.created(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("a second GAHP created more: %v", got)
 	}
+
+	// Once the system exists, a job need not name the root: the system
+	// has it.
+	c3 := gahp(t, st.backend(backend.Config{}))
+	noRoot := fmt.Sprintf(`TapisBaseUrl = %q; TapisTokenFile = %q; TapisSetupFrom = "bighpc-tapis"`, st.url, tok)
+	iwd := t.TempDir()
+	id, err = c3.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/sh"; StageCmd = false; Arguments = "-c 'echo again'"; Out = "out"; `+noRoot))
+	if err != nil {
+		t.Fatalf("a job naming no root, after setup: %v", err)
+	}
+	waitStatus(t, c3, id, blah.StatusCompleted)
+	if got, _ := os.ReadFile(filepath.Join(iwd, "out")); string(got) != "again\n" {
+		t.Errorf("out = %q", got)
+	}
+	if got := st.created(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("a job naming no root created more: %v", got)
+	}
 }
 
 // The administrator's defaults set up a job that names nothing but its
@@ -217,5 +257,92 @@ func TestAutoSetupFailures(t *testing.T) {
 	err = submit("alice", "")
 	if !errors.As(err, &be) || !strings.Contains(be.Msg, "TapisSetupRoot") {
 		t.Fatalf("no root: %v", err)
+	}
+}
+
+// With no root given and no system yet, setup finds $SCRATCH: a FORK job
+// on a helper system rooted at / comes back with HOST_EVAL($SCRATCH)
+// resolved, and is cancelled.
+func TestAutoSetupFindsScratch(t *testing.T) {
+	st := newSetupTenant(t, map[string]string{"SCRATCH": "/scratch/0003/alice"})
+	c := gahp(t, st.backend(backend.Config{}))
+	iwd := t.TempDir()
+	id, err := c.Submit(context.Background(), submitAd(t, iwd, fmt.Sprintf(
+		`Cmd = "/bin/sh"; StageCmd = false; Arguments = "-c 'echo found'"; Out = "out"; TapisBaseUrl = %q; TapisTokenFile = %q; TapisSetupFrom = "bighpc-tapis"`,
+		st.url, st.tokenFile(t, "alice"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, c, id, blah.StatusCompleted)
+	if got, _ := os.ReadFile(filepath.Join(iwd, "out")); string(got) != "found\n" {
+		t.Errorf("out = %q", got)
+	}
+	if root, ok := st.mt.SystemRoot("bighpc-alice"); !ok || !strings.HasSuffix(filepath.ToSlash(root), "/scratch/0003/alice") {
+		t.Errorf("system root %q %v", root, ok)
+	}
+	tok, err := st.mt.IssueToken("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var helper map[string]any
+	if err := tapis.New(st.url, tapis.StaticToken(tok)).Call(context.Background(), http.MethodGet, "/v3/systems/bighpc-alice-root", nil, &helper); err != nil || helper["rootDir"] != "/" {
+		t.Errorf("helper system: %v %v", helper["rootDir"], err)
+	}
+	want := map[string]int{"/v3/systems": 2, "/v3/apps": 2,
+		"/v3/systems/credential/bighpc-alice-root/user/alice": 1, "/v3/systems/credential/bighpc-alice/user/alice": 1}
+	if got := st.created(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("creations %v, want %v", got, want)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.submits) != 2 || st.submits[0]["jobType"] != "FORK" || st.submits[0]["execSystemId"] != "bighpc-alice-root" ||
+		st.submits[0]["appId"] != "htcondor-root-probe-alice" || st.submits[1]["execSystemId"] != "bighpc-alice" {
+		t.Errorf("submissions %v", st.submits)
+	}
+}
+
+// A host with no $SCRATCH cannot say where to root the system; the hold
+// reason says to give it.
+func TestAutoSetupNoScratch(t *testing.T) {
+	st := newSetupTenant(t)
+	c := gahp(t, st.backend(backend.Config{}))
+	_, err := c.Submit(context.Background(), submitAd(t, t.TempDir(), fmt.Sprintf(
+		`Cmd = "/bin/true"; StageCmd = false; TapisBaseUrl = %q; TapisTokenFile = %q; TapisSetupFrom = "bighpc-tapis"`,
+		st.url, st.tokenFile(t, "alice"))))
+	var be *blah.Error
+	if !errors.As(err, &be) || !strings.Contains(be.Msg, "$SCRATCH") || !strings.Contains(be.Msg, "TapisSetupRoot") {
+		t.Fatalf("no $SCRATCH: %v", err)
+	}
+	if _, ok := st.mt.SystemRoot("bighpc-alice"); ok {
+		t.Error("the system was made without a root")
+	}
+}
+
+// A FORK job runs on the host without the batch scheduler: Tapis gets
+// jobType FORK and no scheduler options.
+func TestForkJob(t *testing.T) {
+	st := newSetupTenant(t)
+	c := gahp(t, st.backend(backend.Config{}))
+	iwd := t.TempDir()
+	id, err := c.Submit(context.Background(), submitAd(t, iwd, fmt.Sprintf(
+		`Cmd = "/bin/sh"; StageCmd = false; Arguments = "-c 'echo forked'"; Out = "out"; TapisBaseUrl = %q; TapisTokenFile = %q; `+
+			`TapisSetupFrom = "bighpc-tapis"; TapisSetupRoot = "/scratch/0001/alice"; TapisJobType = "fork"; BatchProject = "TG-1"; BatchQueue = "skx"`,
+		st.url, st.tokenFile(t, "alice"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, c, id, blah.StatusCompleted)
+	if got, _ := os.ReadFile(filepath.Join(iwd, "out")); string(got) != "forked\n" {
+		t.Errorf("out = %q", got)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.submits) != 1 {
+		t.Fatalf("submissions %v", st.submits)
+	}
+	sub := st.submits[0]
+	ps, _ := sub["parameterSet"].(map[string]any)
+	if sub["jobType"] != "FORK" || ps["schedulerOptions"] != nil {
+		t.Errorf("submission %v", sub)
 	}
 }

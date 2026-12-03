@@ -134,12 +134,12 @@ func setupCmd(ctx context.Context, args []string) error {
 	from := fs.String("from", "", "system to copy host, scheduler and queues from (e.g. stampede3-tapis)")
 	host := fs.String("host", "", "host for a new system with no record to copy (test tenants)")
 	system := fs.String("system", "", "execution system id (default: <from without -tapis>-<you>)")
-	root := fs.String("root", "", "the system's rootDir: your scratch directory ($SCRATCH)")
+	root := fs.String("root", "", "the system's rootDir: your scratch directory (default: an existing system's, else your $SCRATCH, found with a job on SYSTEM's host)")
 	queue := fs.String("queue", "", "default logical queue (default: the copied system's)")
 	app := fs.String("app", "", "runner app id (default htcondor-runner-<you>)")
 	project := fs.String("project", "", "allocation charge code for the example submit file (batch_project)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, `usage: htcondor-tapis setup --from SYSTEM --root DIR [flags]
+		fmt.Fprintln(os.Stderr, `usage: htcondor-tapis setup --from SYSTEM [--root DIR] [flags]
 
 Prepares a Tapis tenant for tapis_gahp, for you: an execution system that
 runs plain (non-container) jobs, copied from SYSTEM; your SSH credential on
@@ -147,19 +147,22 @@ it, from TACC's key service; and the runner app. Steps already done are
 left alone, so it can be run again. Log in once first (htcondor-tapis login),
 and log in to the host once over SSH so your account exists.
 
+Without --root, a new system is rooted at your $SCRATCH, which Tapis
+resolves for a job on a helper system, SYSTEM-<you>-root, rooted at /.
+
 It prints a complete submit file using what it made (progress goes to
 stderr), so you can save it and submit it:
 
-  htcondor-tapis setup --from stampede3-tapis --root $SCRATCH --project <charge code> > hello.sub
+  htcondor-tapis setup --from stampede3-tapis --project <charge code> > hello.sub
   condor_submit hello.sub
 
 flags:`)
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
-	if (*from == "") == (*host == "") || *root == "" {
+	if (*from == "") == (*host == "") {
 		fs.Usage()
-		return errors.New("give --root and one of --from or --host")
+		return errors.New("give one of --from or --host")
 	}
 	c, base, user, cred, err := sc.client(ctx)
 	if err != nil {

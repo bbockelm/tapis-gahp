@@ -48,18 +48,22 @@ Your TACC password goes only into TACC's own pages, never into
 ## 2. The tenant, and your submit file
 
 ```
-htcondor-tapis setup --from stampede3-tapis --root $SCRATCH --project <charge code> > hello.sub
+htcondor-tapis setup --from stampede3-tapis --project <charge code> > hello.sub
 ```
 
-Use the value of `$SCRATCH` on the machine (e.g. `/scratch/02597/<you>`).
-`setup` does three things, each left alone if already done, so it can be
-run again:
+`--project` is needed only with more than one allocation. `setup` does
+three things, each left alone if already done, so it can be run again:
 
 1. **An execution system.** TACC's public systems run only container jobs
    (`jobRuntimes: SINGULARITY`); tapis_gahp's runner app is a plain `ZIP`
    app. So `setup` creates `stampede3-<you>`, a copy of the public system
    (host, port, scheduler, queues) with a `ZIP` runtime, no scheduler
    profile, `rootDir` = your scratch, and `defaultAuthnMethod: TMS_KEYS`.
+   Without `--root`, `setup` finds your `$SCRATCH` first: it makes a
+   helper system, `stampede3-<you>-root` (rootDir `/`), and submits a job
+   to it whose directory, `HOST_EVAL($SCRATCH)/...`, Tapis resolves on
+   submit. The job is cancelled at once and never runs. (Tapis does not
+   allow `HOST_EVAL` in the `rootDir` of a system with TMS keys.)
 2. **Your SSH credential.** If Tapis cannot list the root directory, it asks
    TACC's key service for your keys
    (`POST /v3/systems/credential/<system>/user/<you>?createTmsKeys=true`).
@@ -123,6 +127,7 @@ queue
 
 ```
 htcondor-tapis verify
+htcondor-tapis test --fork
 htcondor-tapis test --queue skx-dev --cpus 48
 condor_submit hello.sub
 ```
@@ -134,7 +139,8 @@ condor_submit hello.sub
   HTCondor would, without HTCondor), and reports each step: queued,
   running, completed, the node it ran on, the CPUs and memory Slurm gave
   it, and whether its output file came back. It uses a few node-minutes;
-  Ctrl-C removes the job.
+  Ctrl-C removes the job. With `--fork` it runs as a Tapis FORK job on a
+  login node instead, outside Slurm, and charges nothing.
 
 ## Optional: administrator defaults
 

@@ -4,7 +4,7 @@
 //	htcondor-tapis create-client --base-url URL   # once: paste a token from URL/v3/oauth2/webapp
 //	htcondor-tapis login                          # device flow with the saved client
 //	htcondor-tapis login --credd [--credd-handle H]  # keep the credential in the HTCondor credd
-//	htcondor-tapis setup --from stampede3-tapis --root $SCRATCH   # system, SSH credential, app
+//	htcondor-tapis setup --from stampede3-tapis   # system, SSH credential, app
 //	htcondor-tapis app register --system ID       # just the runner app
 //	htcondor-tapis verify                         # check it all, change nothing
 //	htcondor-tapis test [--project P]             # run a small job through tapis_gahp

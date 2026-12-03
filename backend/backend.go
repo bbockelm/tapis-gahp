@@ -566,13 +566,15 @@ func (b *Backend) stageAndSubmitOnce(ctx context.Context, p *plan) (string, erro
 	for _, a := range appArgs {
 		ps.AppArgs = append(ps.AppArgs, tapis.Arg{Arg: a})
 	}
-	if spec.Project != "" {
+	// Scheduler options are for the batch scheduler, which a FORK job
+	// does not go through.
+	if spec.Project != "" && !spec.Fork {
 		ps.SchedulerOptions = append(ps.SchedulerOptions, tapis.Arg{Name: "htcondor-project", Arg: "--account=" + spec.Project})
 	}
-	if spec.GPUs > 0 {
+	if spec.GPUs > 0 && !spec.Fork {
 		ps.SchedulerOptions = append(ps.SchedulerOptions, tapis.Arg{Name: "htcondor-gpus", Arg: fmt.Sprintf("--gpus=%d", spec.GPUs)})
 	}
-	if spec.ExtraArgs != "" {
+	if spec.ExtraArgs != "" && !spec.Fork {
 		ps.SchedulerOptions = append(ps.SchedulerOptions, tapis.Arg{Name: "htcondor-extra", Arg: spec.ExtraArgs})
 	}
 	jobDir := "/" + strings.TrimLeft(dir, "/") // Jobs paths are relative to rootDir
@@ -582,6 +584,7 @@ func (b *Backend) stageAndSubmitOnce(ctx context.Context, p *plan) (string, erro
 		AppVersion:             p.appVersion,
 		Description:            "HTCondor job submitted by tapis_gahp",
 		ExecSystemID:           system,
+		JobType:                jobType(spec),
 		ExecSystemExecDir:      jobDir,
 		ExecSystemInputDir:     jobDir,
 		ExecSystemOutputDir:    jobDir,
@@ -610,6 +613,15 @@ func (b *Backend) stageAndSubmitOnce(ctx context.Context, p *plan) (string, erro
 	}
 	b.log.Info("submitted", "uuid", job.UUID, "system", system, "dir", dir, "tenant", b.c.BaseURL)
 	return job.UUID, nil
+}
+
+// jobType is the Tapis job type a job asks for: FORK, or the app's
+// (BATCH for the runner app).
+func jobType(spec *jobspec.Spec) string {
+	if spec.Fork {
+		return "FORK"
+	}
+	return ""
 }
 
 func (b *Backend) removeDir(system, dir string) {

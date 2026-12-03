@@ -77,7 +77,7 @@ func TestBundleContents(t *testing.T) {
 		names = append(names, n)
 	}
 	slices.Sort(names)
-	want := []string{"app.yaml", "web/app.js", "web/index.html", "web/pilot.sh", "web/styles.css"}
+	want := []string{"app.yaml", "web/app.js", "web/index.html", "web/pilot.sh", "web/probe.sh", "web/styles.css"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("entries %v, want %v", names, want)
 	}
@@ -89,6 +89,13 @@ func TestBundleContents(t *testing.T) {
 	}
 	if content(t, files["web/pilot.sh"]) != string(pilot) || files["web/pilot.sh"].Mode().Perm() != 0o755 {
 		t.Errorf("web/pilot.sh is not annex/pilot.sh, mode 0755 (%v)", files["web/pilot.sh"].Mode())
+	}
+	probe, err := os.ReadFile(filepath.Join(testenv.ModuleRoot(), "annex", "probe.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content(t, files["web/probe.sh"]) != string(probe) || files["web/probe.sh"].Mode().Perm() != 0o755 {
+		t.Errorf("web/probe.sh is not annex/probe.sh, mode 0755 (%v)", files["web/probe.sh"].Mode())
 	}
 
 	// index.html: no <base> (the server injects one), and every reference
@@ -189,7 +196,7 @@ func submitFile(t *testing.T, form map[string]any) string {
 	node := nodeOrSkip(t)
 	in, _ := json.Marshal(form)
 	script := `const m = require(process.argv[1]); const f = JSON.parse(process.argv[2]);
-process.stdout.write(m.buildSubmit(f, {Name: "ap.example.edu", CollectorHost: "cm1.example.edu:9618, cm2.example.edu"}, "webapi-site-tacc", "tacc-xyz", "alice"));`
+process.stdout.write(m.buildSubmit(f, {Name: "ap.example.edu", CollectorHost: "cm.example.edu ap.example.edu:9618?sock=ap_collector"}, "webapi-site-tacc", "tacc-xyz", "alice"));`
 	out, err := exec.Command(node, "-e", script, filepath.Join(testenv.ModuleRoot(), "siteapp", "web", "app.js"), string(in)).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
@@ -247,7 +254,7 @@ func TestSubmitFileContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgs := []string{"--schedd", "ap.example.edu", "--pool", "cm1.example.edu:9618,cm2.example.edu", "--owner", "alice",
+	wantArgs := []string{"--schedd", "ap.example.edu", "--pool", "cm.example.edu,ap.example.edu:9618?sock=ap_collector", "--owner", "alice",
 		"--token", "idtoken", "--annex-name", "tacc-alice", "--request-id", "tacc-xyz", "--idle", "600", "--lifetime", "14400"}
 	if !slices.Equal(spec.Args, wantArgs) {
 		t.Errorf("arguments %q, want %q", spec.Args, wantArgs)
@@ -281,7 +288,8 @@ func TestSubmitFileContract(t *testing.T) {
 	}
 
 	// The tapis grid type, and the options that add arguments.
-	form["gridtype"], form["requireTarget"], form["ccb"] = true, true, "annex-cm.example.edu:9619"
+	const annexCollector = "ap.example.edu:9618?sock=ap_collector"
+	form["gridtype"], form["requireTarget"], form["ccb"] = true, true, annexCollector
 	text = submitFile(t, form)
 	sf, err = htcondor.ParseSubmitFile(strings.NewReader(text))
 	if err != nil {
@@ -296,7 +304,180 @@ func TestSubmitFileContract(t *testing.T) {
 	if g := str("GridResource"); g != "tapis https://tacc.tapis.io" {
 		t.Errorf("GridResource %q", g)
 	}
-	if !slices.Contains(spec.Args, "--require-target") || !slices.Contains(spec.Args, "annex-cm.example.edu:9619") {
+	// The annex collector is both the CCB and where the schedd is looked
+	// up: the pilot's token is accepted there.
+	argAfter := func(flag string) string {
+		if i := slices.Index(spec.Args, flag); i >= 0 && i+1 < len(spec.Args) {
+			return spec.Args[i+1]
+		}
+		return ""
+	}
+	if !slices.Contains(spec.Args, "--require-target") || argAfter("--ccb") != annexCollector || argAfter("--pool") != annexCollector {
 		t.Errorf("arguments %q", spec.Args)
+	}
+
+	// After the first launch, $SCRATCH may be left out: the job names no
+	// root, and tapis_gahp reads it from the user's system.
+	form["scratch"] = ""
+	text = submitFile(t, form)
+	if sf, err = htcondor.ParseSubmitFile(strings.NewReader(text)); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if job, err = sf.MakeJobAd(htcondor.JobID{Cluster: 1, Proc: 0}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := job.Lookup("remote_TapisSetupRoot"); ok {
+		t.Errorf("a blank $SCRATCH was sent:\n%s", text)
+	}
+	if spec, err = jobspec.Parse(blahAd(t, job)); err != nil {
+		t.Fatal(err)
+	}
+	if spec.SetupRoot != "" || spec.SetupFrom != "stampede3-tapis" {
+		t.Errorf("setup from %q root %q", spec.SetupFrom, spec.SetupRoot)
+	}
+}
+
+// appCall runs one of app.js's exported functions under node, with JSON
+// arguments, and returns its JSON result.
+func appCall(t *testing.T, fn string, args ...any) string {
+	t.Helper()
+	node := nodeOrSkip(t)
+	in, _ := json.Marshal(args)
+	script := `const m = require(process.argv[1]); const r = m[process.argv[2]](...JSON.parse(process.argv[3]));
+process.stdout.write(typeof r === "string" ? r : JSON.stringify(r));`
+	out, err := exec.Command(node, "-e", script, filepath.Join(testenv.ModuleRoot(), "siteapp", "web", "app.js"), fn, string(in)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node %s: %v\n%s", fn, err, out)
+	}
+	return string(out)
+}
+
+// taccinfo as Stampede3's login nodes print it (2026-12-03), with a
+// second allocation added.
+const taccinfoSample = `--------------------- Project balances for user alice -------------------------
+| Name           Avail SUs     Expires |                                      |
+| OTH25007             987  2027-03-31 |                                      |
+| TG-ABC123456       -12.5  2026-12-31 |                                      |
+------------------------ Disk quotas for user alice ---------------------------
+| Disk         Usage (GB)     Limit    %Used   File Usage       Limit   %Used |
+| /scratch            1.0       0.0     0.00            7           0    0.00 |
+| /home1              0.0      14.0     0.00           11      500000    0.00 |
+-------------------------------------------------------------------------------
+`
+
+// probe.sh's output is what the app reads: $SCRATCH and the allocations
+// with their balances, from taccinfo, or from Slurm's list without it.
+func TestProbeOutputContract(t *testing.T) {
+	dir := t.TempDir()
+	taccinfo := filepath.Join(dir, "taccinfo")
+	if err := os.WriteFile(taccinfo, []byte("#!/bin/sh\ncat <<'EOF'\n"+taccinfoSample+"EOF\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sacctmgr := filepath.Join(dir, "bin", "sacctmgr")
+	if err := os.MkdirAll(filepath.Dir(sacctmgr), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sacctmgr, []byte("#!/bin/sh\nprintf 'default\\noth25007\\noth25007\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(testenv.ModuleRoot(), "annex", "probe.sh")
+	run := func(env ...string) string {
+		t.Helper()
+		cmd := exec.Command("sh", probe)
+		cmd.Env = append([]string{"PATH=" + filepath.Dir(sacctmgr) + ":/usr/bin:/bin", "USER=alice", "SCRATCH=/scratch/01234/alice"}, env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("probe.sh: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	got := appCall(t, "parseProbe", run("TACCINFO="+taccinfo))
+	want := `{"scratch":"/scratch/01234/alice","allocations":[{"name":"OTH25007","sus":"987","expires":"2027-03-31"},` +
+		`{"name":"TG-ABC123456","sus":"-12.5","expires":"2026-12-31"}]}`
+	if got != want {
+		t.Errorf("with taccinfo:\n got %s\nwant %s", got, want)
+	}
+
+	got = appCall(t, "parseProbe", run("TACCINFO="+filepath.Join(dir, "missing")))
+	want = `{"scratch":"/scratch/01234/alice","allocations":[{"name":"oth25007","sus":"","expires":""}]}`
+	if got != want {
+		t.Errorf("with Slurm's list:\n got %s\nwant %s", got, want)
+	}
+
+	// Values of the wrong shape never reach the form.
+	got = appCall(t, "parseProbe", "scratch=relative/path\nallocation=bad name|1|x\nallocation=$(x)|1|x\nnoise\n")
+	if got != `{"scratch":"","allocations":[]}` {
+		t.Errorf("bad values: %s", got)
+	}
+}
+
+// The lookup job is a FORK job that sets up the account like a pilot
+// does, and names no root unless one is filled in.
+func TestProbeSubmitContract(t *testing.T) {
+	f := map[string]any{"tenant": "https://tacc.tapis.io", "from": "stampede3-tapis", "scratch": "", "gridtype": false}
+	text := appCall(t, "buildProbeSubmit", f, "webapi-site-tacc")
+	sf, err := htcondor.ParseSubmitFile(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	job, err := sf.MakeJobAd(htcondor.JobID{Cluster: 1, Proc: 0}, nil)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if b, _ := job.EvaluateAttrBool("TapisAnnexProbe"); !b {
+		t.Errorf("no TapisAnnexProbe marker:\n%s", job)
+	}
+	if b, _ := job.EvaluateAttrBool("TapisAnnex"); b {
+		t.Errorf("the lookup would be listed as a pilot:\n%s", job)
+	}
+	spec, err := jobspec.Parse(blahAd(t, job))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !spec.Fork || spec.SetupFrom != "stampede3-tapis" || spec.SetupRoot != "" || spec.CreddService != "webapi-site-tacc" ||
+		spec.BaseURL != "https://tacc.tapis.io" || spec.Executable != "probe.sh" {
+		t.Errorf("spec %+v", spec)
+	}
+}
+
+// The shapes the form checks accept the values real access points have.
+// (v0.3.0's pool shape began with "[]", which in JavaScript is an empty
+// class, and refused every schedd.)
+func TestShapes(t *testing.T) {
+	node := nodeOrSkip(t)
+	cases := []struct {
+		Shape string `json:"shape"`
+		Value string `json:"value"`
+		OK    bool   `json:"-"`
+	}{
+		{"pool", "cm.chtc.wisc.edu,ap2001.chtc.wisc.edu:9618?sock=ap_collector", true},
+		{"pool", "cm.example.edu:9618", true},
+		{"pool", "[2607:f388::1]:9618", true},
+		{"pool", "", false},
+		{"pool", "cm.example.edu; rm -rf", false},
+		{"ccb", "ap2001.chtc.wisc.edu:9618?sock=ap_collector", true},
+		{"ccb", "", true},
+		{"ccb", "x'y", false},
+		{"schedd", "ap2001.chtc.wisc.edu", true},
+		{"scratch", "/scratch/02597/bbockelm", true},
+		{"project", "OTH25007", true},
+		{"project", "", true},
+	}
+	in, _ := json.Marshal(cases)
+	script := `const m = require(process.argv[1]); const cs = JSON.parse(process.argv[2]);
+process.stdout.write(JSON.stringify(cs.map(c => m.SHAPES[c.shape].test(c.value))));`
+	out, err := exec.Command(node, "-e", script, filepath.Join(testenv.ModuleRoot(), "siteapp", "web", "app.js"), string(in)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	var got []bool
+	if err := json.Unmarshal(out, &got); err != nil || len(got) != len(cases) {
+		t.Fatalf("node said %s (%v)", out, err)
+	}
+	for i, c := range cases {
+		if got[i] != c.OK {
+			t.Errorf("SHAPES.%s.test(%q) = %v, want %v", c.Shape, c.Value, got[i], c.OK)
+		}
 	}
 }
