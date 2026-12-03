@@ -330,19 +330,33 @@ var envNamePattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 func (s *Server) lookupApp(id, version string) (*App, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	versions := s.apps[id]
-	if len(versions) == 0 {
-		return nil, false
-	}
-	if version == "" {
-		return versions[len(versions)-1], true
-	}
-	for _, a := range versions {
-		if a.Version == version {
-			return a, true
+	// A deleted app is not found, as in Tapis, until it is undeleted.
+	var found *App
+	for _, a := range s.apps[id] {
+		if !a.Deleted && (version == "" || a.Version == version) {
+			found = a
 		}
 	}
-	return nil, false
+	return found, found != nil
+}
+
+// handleSetDeleted is POST /v3/apps/{id}/delete or /undelete: every
+// version of the app, as AppsServiceImpl.deleteApp and undeleteApp.
+func (s *Server) handleSetDeleted(deleted bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, user := r.PathValue("id"), userFrom(r)
+		s.mu.Lock()
+		versions := s.apps[id]
+		for _, a := range versions {
+			a.Deleted = deleted
+		}
+		s.mu.Unlock()
+		if len(versions) == 0 {
+			s.writeMapped(w, http.StatusNotFound, fmt.Sprintf("APPAPI_NOT_FOUND Record not found. %s App: %s", s.authMsg(user), id))
+			return
+		}
+		s.writeJava(w, http.StatusOK, "success", fmt.Sprintf("TAPIS_UPDATED App updated. App: %s", id), map[string]any{"changes": 1}, nil)
+	}
 }
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {

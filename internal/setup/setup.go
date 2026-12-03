@@ -266,6 +266,21 @@ func ensureAccess(ctx context.Context, c *tapis.Client, o *Options) error {
 	return nil
 }
 
+// createApp creates an app version, or undeletes it: Tapis keeps a
+// deleted app, which it does not show but will not create again.
+func createApp(ctx context.Context, c *tapis.Client, def map[string]any) error {
+	err := c.Call(ctx, http.MethodPost, "/v3/apps", def, nil)
+	var ae *tapis.APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusConflict || !strings.Contains(ae.Message, "APP_EXISTS") {
+		return err
+	}
+	id, _ := def["id"].(string)
+	if uerr := c.Call(ctx, http.MethodPost, "/v3/apps/"+url.PathEscape(id)+"/undelete", nil, nil); uerr != nil {
+		return fmt.Errorf("%w; undeleting it: %v", err, uerr)
+	}
+	return nil
+}
+
 // RegisterApp uploads the runner app's archive to apps/ on the system and
 // creates the app, unless this version already exists.
 func RegisterApp(ctx context.Context, c *tapis.Client, o *Options) error {
@@ -280,7 +295,7 @@ func RegisterApp(ctx context.Context, c *tapis.Client, o *Options) error {
 	if err := c.UploadBytes(ctx, o.System, archive, runnerapp.Archive()); err != nil {
 		return fmt.Errorf("uploading the app archive to %s: %w", o.System, err)
 	}
-	if err := c.Call(ctx, http.MethodPost, "/v3/apps", runnerapp.Definition(o.App, o.System, archive), nil); err != nil {
+	if err := createApp(ctx, c, runnerapp.Definition(o.App, o.System, archive)); err != nil {
 		return fmt.Errorf("creating app %s: %w", o.App, err)
 	}
 	o.logf("registered app %s %s (archive %s on %s)", o.App, runnerapp.Version, archive, o.System)

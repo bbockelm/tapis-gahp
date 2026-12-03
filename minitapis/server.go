@@ -396,6 +396,8 @@ func (s *Server) routes() {
 	// Apps.
 	m.HandleFunc("POST /v3/apps", s.auth(s.handleCreateApp))
 	m.HandleFunc("GET /v3/apps/{id}", s.auth(s.handleGetApp))
+	m.HandleFunc("POST /v3/apps/{id}/delete", s.auth(s.handleSetDeleted(true)))
+	m.HandleFunc("POST /v3/apps/{id}/undelete", s.auth(s.handleSetDeleted(false)))
 	m.HandleFunc("GET /v3/apps/{id}/{version}", s.auth(s.handleGetApp))
 
 	// Files.

@@ -59,6 +59,13 @@ func newSetupTenant(t *testing.T, hostEnv ...map[string]string) *setupTenant {
 		"batchLogicalQueues":[{"name":"skx","hpcQueueName":"skx"}],"batchDefaultLogicalQueue":"skx"}`)); err != nil {
 		t.Fatal(err)
 	}
+	// A second cluster, as Vista is to Stampede3.
+	if err := tn.CreateSystemJSON("admin", []byte(`{"id":"armhpc-tapis","systemType":"LINUX","host":"armhpc.example.org",
+		"defaultAuthnMethod":"PKI_KEYS","rootDir":"/","canExec":true,"jobWorkingDir":"tapis/${JobUUID}",
+		"jobRuntimes":[{"runtimeType":"SINGULARITY"}],"canRunBatch":true,"batchScheduler":"SLURM",
+		"batchLogicalQueues":[{"name":"gh","hpcQueueName":"gh"}],"batchDefaultLogicalQueue":"gh"}`)); err != nil {
+		t.Fatal(err)
+	}
 	st := &setupTenant{mt: tn.Server, creates: map[string]int{}}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -344,5 +351,49 @@ func TestForkJob(t *testing.T) {
 	ps, _ := sub["parameterSet"].(map[string]any)
 	if sub["jobType"] != "FORK" || ps["schedulerOptions"] != nil {
 		t.Errorf("submission %v", sub)
+	}
+}
+
+// A user set up on one cluster sets up on a second: a system and key of
+// their own there, with the apps they have. Those apps may have been
+// deleted: Tapis keeps a deleted app, which it neither shows nor creates
+// again, so setup undeletes it.
+func TestAutoSetupOnASecondCluster(t *testing.T) {
+	st := newSetupTenant(t, map[string]string{"SCRATCH": "/scratch/0003/alice"})
+	c := gahp(t, st.backend(backend.Config{}))
+	run := func(from string) {
+		t.Helper()
+		iwd := t.TempDir()
+		id, err := c.Submit(context.Background(), submitAd(t, iwd, fmt.Sprintf(
+			`Cmd = "/bin/sh"; StageCmd = false; Arguments = "-c 'echo ran'"; Out = "out"; TapisBaseUrl = %q; TapisTokenFile = %q; TapisSetupFrom = %q`,
+			st.url, st.tokenFile(t, "alice"), from)))
+		if err != nil {
+			t.Fatalf("%s: %v", from, err)
+		}
+		waitStatus(t, c, id, blah.StatusCompleted)
+		if got, _ := os.ReadFile(filepath.Join(iwd, "out")); string(got) != "ran\n" {
+			t.Errorf("%s: out = %q", from, got)
+		}
+	}
+	run("bighpc-tapis")
+	tok, err := st.mt.IssueToken("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := tapis.New(st.url, tapis.StaticToken(tok))
+	for _, app := range []string{"htcondor-root-probe-alice", "htcondor-runner-alice"} {
+		if err := tc.Call(context.Background(), http.MethodPost, "/v3/apps/"+app+"/delete", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("armhpc-tapis")
+	if root, ok := st.mt.SystemRoot("armhpc-alice"); !ok || !strings.HasSuffix(filepath.ToSlash(root), "/scratch/0003/alice") {
+		t.Errorf("system root %q %v", root, ok)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	last := st.submits[len(st.submits)-1]
+	if last["execSystemId"] != "armhpc-alice" || last["appId"] != "htcondor-runner-alice" {
+		t.Errorf("last submission %v", last)
 	}
 }
