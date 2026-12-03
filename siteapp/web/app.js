@@ -159,8 +159,15 @@
     return saved;
   }
 
+  // Called on every edit, so a value is kept on top of what was stored
+  // before: the access point and connector lists may not have loaded yet.
   function saveForm() {
     var v = {};
+    try {
+      v = JSON.parse(window.localStorage.getItem(STORE_KEY) || '{}') || {};
+    } catch (e) {
+      v = {};
+    }
     FIELDS.forEach(function (f) {
       v[f] = $(f).value;
     });
@@ -728,9 +735,10 @@
     fillQueues(saved);
     $('queue').addEventListener('change', queueChanged);
     $('form').addEventListener('submit', launch);
-    // Remembered as soon as it is chosen, not only on a launch that got
-    // past every check.
-    $('schedd').addEventListener('change', saveForm);
+    // Remembered as it is typed, not only on a launch that got past every
+    // check.
+    $('form').addEventListener('input', saveForm);
+    $('form').addEventListener('change', saveForm);
     $('btn-connect').addEventListener('click', connect);
     $('btn-store').addEventListener('click', function () {
       showBanner('');
