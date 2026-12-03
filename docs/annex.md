@@ -13,28 +13,28 @@ their own TACC allocation. No operator work per user.
 2. **Launch** submits one grid-universe job per node, as the user:
    `grid_resource = batch tapis`, `+remote_TapisCreddService =
    "webapi-site-tacc"`, `+remote_TapisSetupFrom = "stampede3-tapis"`,
-   `+TapisAnnex = true`. The executable is `pilot.sh`, from the app's bundle. The input
+   `+TapisAnnex = true`. The executable is `glidein.sh`, from the app's bundle. The input
    upload asks the server to mint an HTCondor IDTOKEN for the user into the
    job's sandbox (`htcondor_idtoken`).
 3. On the first job, `tapis_gahp` makes the user's Tapis execution system
    (`stampede3-<tapis user>`), their TMS SSH key, and the runner app
    ([admin.md, Setup at submit](admin.md#setup-at-submit)). It then
    submits the Slurm job through Tapis.
-4. On the compute node, `pilot.sh` downloads an HTCondor tarball and starts
+4. On the compute node, `glidein.sh` downloads an HTCondor tarball and starts
    a `condor_master` and `condor_startd` that offer the whole node directly
    to the user's schedd (`STARTD_DIRECT_ATTACH_SCHEDD_NAME`), reachable
    through the AP's collector as CCB, authenticated with the IDTOKEN. The
    schedd restricts slots from a user-authenticated startd to that user's
    jobs (`RestrictToAuthenticatedIdentity`); the startd's `START` also
    requires the user's `Owner`.
-5. The pilot exits after `--idle` seconds with no claim, five minutes
-   before the Slurm job's end, or when the pilot job is removed (Tapis
+5. The glidein exits after `--idle` seconds with no claim, five minutes
+   before the Slurm job's end, or when the glidein job is removed (Tapis
    cancels the Slurm job).
 
-The pilot is `annex/pilot.sh`, based on HTCondor's annex pilots
-(`src/condor_scripts/annex`), with their knobs (`ANNEX_PILOT_*`,
+The glidein is `annex/glidein.sh`, based on HTCondor's annex glideins
+(`src/condor_scripts/annex`), with their knobs (`ANNEX_GLIDEIN_*`,
 `AnnexName`, `IsAnnex`, `hpc_annex_request_id`, `STARTD_NOCLAIM_SHUTDOWN`,
-`MASTER.DAEMON_SHUTDOWN_FAST`). `pilot.sh --help` lists its options;
+`MASTER.DAEMON_SHUTDOWN_FAST`). `glidein.sh --help` lists its options;
 `--dry-run DIR` writes the configuration and starts nothing.
 
 ## Operators
@@ -89,7 +89,7 @@ responses: Tapis v3**, and **Users may keep their token in the credd**.
   under `webapi-site-tacc`; `tapis_gahp` reads it from there.
 - The server keeps the token fresh until `HTTP_API_CONNECTOR_CREDD_KEEPALIVE`
   (default 7 days) after the user last stored it. Each **Launch** stores
-  it again. Raise the keepalive if pilots wait in Slurm's queue longer.
+  it again. Raise the keepalive if glideins wait in Slurm's queue longer.
 - The credd drops a user's credentials `ABSENT_OWNER_LIFETIME` +
   `SEC_CREDENTIAL_SWEEP_DELAY` after their last job leaves; the next
   launch stores the token again.
@@ -102,7 +102,7 @@ responses: Tapis v3**, and **Users may keep their token in the credd**.
   SUBMIT_REQUIREMENT_NoTapisToken_REASON = "The TACC token cannot be sent to jobs."
   ```
 
-### The pilot's IDTOKEN
+### The glidein's IDTOKEN
 
 ```
 HTTP_API_JOB_IDTOKEN_SCOPES = READ, WRITE, ADVERTISE_STARTD
@@ -110,10 +110,10 @@ HTTP_API_JOB_IDTOKEN_GROUPS = annex-users
 # HTTP_API_JOB_IDTOKEN_MAX_LIFETIME = 604800
 ```
 
-`HTTP_API_JOB_IDTOKEN_GROUPS` names who may launch pilots (`*` for every
+`HTTP_API_JOB_IDTOKEN_GROUPS` names who may launch glideins (`*` for every
 signed-in user); unset, nobody may.
 
-The app asks for a token valid for the pilot's hours plus three days of
+The app asks for a token valid for the glidein's hours plus three days of
 queue wait, at most seven days; a server with a lower
 `HTTP_API_JOB_IDTOKEN_MAX_LIFETIME` gets its limit, if that still covers
 the run. The token's identity is `<user>@UID_DOMAIN`, signed with
@@ -125,7 +125,7 @@ the run. The token's identity is `<user>@UID_DOMAIN`, signed with
 | `WRITE` | schedd | `DIRECT_ATTACH` |
 | `ADVERTISE_STARTD` | collector | the startd's ads, and `CCB_REGISTER` |
 
-`ADVERTISE_MASTER` is not needed: the pilot's master does not advertise
+`ADVERTISE_MASTER` is not needed: the glidein's master does not advertise
 (`MASTER.COLLECTOR_HOST` is empty).
 
 ### Authorization at the AP
@@ -139,18 +139,18 @@ the run. The token's identity is `<user>@UID_DOMAIN`, signed with
 - A user's token can advertise any startd ad to that collector. If a
   negotiator reads it, keep users' slots from it, e.g.
   `NEGOTIATOR_SLOT_CONSTRAINT = AuthenticatedIdentity =?= undefined || regexp("^condor@", AuthenticatedIdentity)`
-  (adapt to the pool's daemon identities), or give the pilots a separate
+  (adapt to the pool's daemon identities), or give the glideins a separate
   annex collector for CCB and ads.
 - With `use feature:HPC_ANNEX`, the AP runs an annex collector, and its
   schedd lists it in `CollectorHost` with `?sock=ap_collector`. The app
-  uses that collector for the pilot's `--pool` and `--ccb`, and only that
+  uses that collector for the glidein's `--pool` and `--ccb`, and only that
   one. Without the feature, the app uses all of the schedd's collectors.
   A user can give another collector under Advanced (**CCB / annex
   collector**).
 - Network: Stampede3 compute nodes connect out to the collector (CCB) and
   the schedd, so those ports (9618 with shared port) must be open to
   TACC's address ranges. The schedd reaches the startd through CCB.
-- `IDTOKENS` authenticates both sides: the pilot sends its claim ids only
+- `IDTOKENS` authenticates both sides: the glidein sends its claim ids only
   to a daemon that holds the signing key.
 
 ### tapis_gahp
@@ -179,9 +179,9 @@ submits `grid_resource = tapis https://tacc.tapis.io` instead.
    allocations with their balances. **Look up my allocations again**
    repeats it.
 4. Choose the allocation, queue, nodes and hours, and **Launch**. Each
-   node is one pilot job. The form is remembered in this browser.
+   node is one glidein job. The form is remembered in this browser.
 
-The pilots join the access point this server submits to. Only a server
+The glideins join the access point this server submits to. Only a server
 that does not report it (`/api/v1/whoami` without `schedd`) has the user
 choose one, under **Advanced**.
 
@@ -199,22 +199,22 @@ What follows:
   does not offer them. With one allocation, leave the field blank and
   TACC charges it. With several, type the project name as `taccinfo`
   spells it.
-- The pilot waits in Stampede3's queue, then joins this AP. Your idle jobs
+- The glidein waits in Stampede3's queue, then joins this AP. Your idle jobs
   that fit run on it, one node's cores and memory shared among them. Only
   your jobs run there.
 - A job can name the annex: `+TargetAnnexName = "tacc-<you>"`. With
   **Run only jobs that name this annex**, only such jobs run there.
-- Your allocation is charged for whole nodes from start until the pilot
+- Your allocation is charged for whole nodes from start until the glidein
   exits: after the idle time with no job, or five minutes before its hours
   are up. **Remove** stops it.
-- The pilot's output is `pilot.out` and `pilot.err`; HTCondor's logs come
-  back as `pilot-logs.tar.gz`.
+- The glidein's output is `glidein.out` and `glidein.err`; HTCondor's logs come
+  back as `glidein-logs.tar.gz`.
 
 | Status | Meaning |
 |---|---|
-| Setting up TACC and submitting | `tapis_gahp` is preparing your Tapis account or uploading the pilot |
+| Setting up TACC and submitting | `tapis_gahp` is preparing your Tapis account or uploading the glidein |
 | In Stampede3's queue | waiting in Slurm |
 | Running on Stampede3 | the node is up; the slot count shows it in the pool |
-| Stopped: `setting up Tapis for ... log in once over SSH ...` | your account does not exist on Stampede3 yet: log in over SSH once, remove the pilot, launch again |
+| Stopped: `setting up Tapis for ... log in once over SSH ...` | your account does not exist on Stampede3 yet: log in over SSH once, remove the glidein, launch again |
 | Stopped: `no Tapis credential in the credd ...` | **Store token** (or **Connect TACC** again), then launch again |
 | Stopped: `Tapis job failed: ...` | Slurm or Tapis refused the job: check the allocation and queue |

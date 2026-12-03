@@ -213,7 +213,7 @@ func TestNodesAndCores(t *testing.T) {
 		nodes, cores int64
 	}{
 		{``, 0, 0},
-		// An HTCondor-CE route, for a pilot with xcount = 48.
+		// An HTCondor-CE route, for a glidein with xcount = 48.
 		{`NodeNumber = 48; SMPGranularity = 48`, 1, 48},
 		{`NodeNumber = 96; SMPGranularity = 48`, 2, 48},
 		{`HostNumber = 2; SMPGranularity = 48`, 2, 48},

@@ -18,8 +18,8 @@
         <h1>Stampede3 Annex</h1>
         <p class="lede">
           Run your jobs from this access point on TACC's Stampede3, paid from your own allocation.
-          Each node you launch joins this access point for your jobs only, and leaves when it has been
-          idle for a while or its time is up.
+          Each Execution Point you launch joins this access point for your jobs only, and leaves when it
+          has been idle for a while or its time is up.
         </p>
         <p id="who" class="muted"></p>
       </header>
@@ -28,11 +28,8 @@
 
       <section aria-labelledby="h-connect">
         <h2 id="h-connect">1. Connect your TACC account</h2>
-        <p class="muted">
-          Approve this access point on TACC's page once. Before each launch it stores a short-lived TACC
-          token for your pilots and keeps it fresh while they are in the queue.
-        </p>
-        <div class="status-row">
+        <p class="muted">Approve this access point on TACC's page once.</p>
+        <div class="status-row" id="connect-row">
           <span id="tacc-status" class="pill">Checking…</span>
           <button type="button" id="btn-connect">Connect TACC</button>
           <button type="button" id="btn-store" class="secondary">Store token</button>
@@ -50,14 +47,9 @@
 
       <section aria-labelledby="h-setup">
         <h2 id="h-setup">2. Where to run</h2>
-        <p class="muted">
-          The first launch sets up your account in TACC's Tapis service: an execution system copied
-          from the public one, an SSH key from TACC's key service, and the program that runs your
-          pilots. <strong>Log in to Stampede3 over SSH once first</strong>, so your account exists there.
-        </p>
         <form id="form" novalidate>
           <div class="grid">
-            <label>
+            <label id="scratch-field">
               Your <code>$SCRATCH</code> on Stampede3
               <input id="scratch" name="scratch" placeholder="/scratch/01234/username" autocomplete="off" />
               <small id="scratch-hint">Read from your account once TACC is connected; your first launch makes your Tapis system there.</small>
@@ -76,12 +68,12 @@
             <label>
               Nodes
               <input id="nodes" name="nodes" type="number" min="1" max="32" step="1" value="1" />
-              <small>One pilot job per node.</small>
+              <small>One glidein job per node.</small>
             </label>
             <label>
               Hours
               <input id="hours" name="hours" type="number" min="1" max="48" step="1" value="4" />
-              <small>Wall time of each pilot.</small>
+              <small>Wall time of each glidein.</small>
             </label>
             <label>
               Idle shutdown (minutes)
@@ -92,7 +84,7 @@
 
           <details>
             <summary>Advanced</summary>
-            <div class="grid">
+            <div class="grid" id="advanced-grid">
               <label>
                 Tapis tenant
                 <input id="tenant" name="tenant" value="https://tacc.tapis.io" autocomplete="off" />
@@ -136,15 +128,15 @@
             </div>
           </details>
 
-          <div class="actions">
+          <div class="actions" id="launch-actions">
             <button type="submit" id="btn-launch">Launch</button>
             <span id="launch-status" class="muted" aria-live="polite"></span>
           </div>
         </form>
       </section>
 
-      <section aria-labelledby="h-pilots">
-        <h2 id="h-pilots">3. Your nodes</h2>
+      <section aria-labelledby="h-glideins">
+        <h2 id="h-glideins">3. Your glideins</h2>
         <p id="slots" class="muted"></p>
         <table class="phone-cards">
           <thead>
@@ -157,9 +149,9 @@
               <th></th>
             </tr>
           </thead>
-          <tbody id="pilots"></tbody>
+          <tbody id="glideins"></tbody>
         </table>
-        <p id="no-pilots" class="muted" hidden>None yet.</p>
+        <p id="no-glideins" class="muted" hidden>None yet.</p>
       </section>
     </main>
     <script src="app.js"></script>

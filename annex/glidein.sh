@@ -1,14 +1,14 @@
 #!/bin/bash
 #
-# An HTCondor annex pilot for one node of an HPC system, run as a
+# An HTCondor annex glidein for one node of an HPC system, run as a
 # grid-universe job through tapis_gahp. It fetches an HTCondor tarball,
 # configures an execute point that offers the whole node to its owner's
 # schedd (direct attach, no negotiator) and authenticates with the IDTOKEN
 # in the job's sandbox, and runs it until it has been idle for a while or
 # the batch job is about to end.
 #
-# Based on HTCondor's annex pilots (src/condor_scripts/annex: annex-setup.sh,
-# annex-job-setup.sh, annex-node.sh, 00-annex-pilot-base), whose knobs it
+# Based on HTCondor's annex glideins (src/condor_scripts/annex: annex-setup.sh,
+# annex-job-setup.sh, annex-node.sh, 00-annex-glidein-base), whose knobs it
 # uses. Differences: one node per job (no srun), and the master does not
 # advertise, so the token needs no ADVERTISE_MASTER.
 #
@@ -17,7 +17,7 @@
 #   WRITE             DIRECT_ATTACH at the schedd
 #   ADVERTISE_STARTD  the startd's ads, and CCB_REGISTER, at the collector
 #
-# Usage: pilot.sh --schedd NAME --pool HOST[:PORT] --owner USER [options]
+# Usage: glidein.sh --schedd NAME --pool HOST[:PORT] --owner USER [options]
 # Run with --help for the options.
 
 set -o errexit -o nounset -o pipefail
@@ -28,7 +28,7 @@ CLEAN_UP_TIME=300
 
 usage() {
     cat <<'EOF'
-Usage: pilot.sh --schedd NAME --pool HOST[:PORT] --owner USER [options]
+Usage: glidein.sh --schedd NAME --pool HOST[:PORT] --owner USER [options]
 
   --schedd NAME        the schedd to attach to (STARTD_DIRECT_ATTACH_SCHEDD_NAME)
   --pool HOST[:PORT]   the collector that knows the schedd (STARTD_DIRECT_ATTACH_SCHEDD_POOL)
@@ -174,22 +174,22 @@ tarball_url() {
 }
 
 # write_config CONFIG_DIR: the annex configuration, as HTCondor's annex
-# pilots write it (00-annex-pilot-base, 20-annex-pilot-instance,
+# glideins write it (00-annex-glidein-base, 20-annex-glidein-instance,
 # 30-annex-node).
 write_config() {
     local dir=$1
     mkdir -p "$dir"
 
-    cat > "$dir/00-annex-pilot-base" <<'EOF'
+    cat > "$dir/00-annex-glidein-base" <<'EOF'
 # The base configuration of an annex execute point, from HTCondor's
-# src/condor_scripts/annex/00-annex-pilot-base. 20-annex-pilot-instance
-# sets the ANNEX_PILOT_* parameters.
+# src/condor_scripts/annex/00-annex-glidein-base. 20-annex-glidein-instance
+# sets the ANNEX_GLIDEIN_* parameters.
 
 use role:execute
 use security:recommended
 use feature:PartitionableSlot
 
-COLLECTOR_HOST = $(ANNEX_PILOT_CCB)
+COLLECTOR_HOST = $(ANNEX_GLIDEIN_CCB)
 # The master does not advertise: the token has no ADVERTISE_MASTER.
 MASTER.COLLECTOR_HOST =
 # The master still evaluates DAEMON_SHUTDOWN_FAST at each would-be update.
@@ -206,26 +206,26 @@ SEC_CLIENT_AUTHENTICATION_METHODS = IDTOKENS
 
 RUNBENCHMARKS = FALSE
 
-CCB_ADDRESS = $(ANNEX_PILOT_CCB)
+CCB_ADDRESS = $(ANNEX_GLIDEIN_CCB)
 
 # Shut down after being idle for long enough.
-STARTD_NOCLAIM_SHUTDOWN = $(ANNEX_PILOT_IDLE)
+STARTD_NOCLAIM_SHUTDOWN = $(ANNEX_GLIDEIN_IDLE)
 
 # Only start jobs from the owner.
-START = $(START) && stringListMember( Owner, "$(ANNEX_PILOT_OWNERS)" )
+START = $(START) && stringListMember( Owner, "$(ANNEX_GLIDEIN_OWNERS)" )
 # Only start jobs for this annex.
-START = $(START) && $(ANNEX_PILOT_TARGET)
+START = $(START) && $(ANNEX_GLIDEIN_TARGET)
 
 # The standard annex attributes.
 IsAnnex = TRUE
-AnnexName = "$(ANNEX_PILOT_JOB_NAME)"
-hpc_annex_request_id = "$(ANNEX_PILOT_REQUEST_ID)"
+AnnexName = "$(ANNEX_GLIDEIN_JOB_NAME)"
+hpc_annex_request_id = "$(ANNEX_GLIDEIN_REQUEST_ID)"
 STARTD_ATTRS = $(STARTD_ATTRS) AnnexName IsAnnex hpc_annex_request_id
 MASTER_ATTRS = $(MASTER_ATTRS) AnnexName IsAnnex hpc_annex_request_id
 
 # Connect directly to the schedd.
-STARTD_DIRECT_ATTACH_SCHEDD_NAME = $(ANNEX_PILOT_SCHEDD_NAME)
-STARTD_DIRECT_ATTACH_SCHEDD_POOL = $(ANNEX_PILOT_COLLECTOR)
+STARTD_DIRECT_ATTACH_SCHEDD_NAME = $(ANNEX_GLIDEIN_SCHEDD_NAME)
+STARTD_DIRECT_ATTACH_SCHEDD_POOL = $(ANNEX_GLIDEIN_COLLECTOR)
 
 # The direct attach interval is the minimum interval; it is checked every
 # UPDATE_INTERVAL.
@@ -237,16 +237,16 @@ EOF
     if [ "$REQUIRE_TARGET" != true ]; then
         target='(TARGET.TargetAnnexName =?= undefined || MY.AnnexName == TARGET.TargetAnnexName)'
     fi
-    cat > "$dir/20-annex-pilot-instance" <<EOF
-# Instance settings of this annex pilot.
-ANNEX_PILOT_COLLECTOR = $POOL
-ANNEX_PILOT_CCB = $CCB
-ANNEX_PILOT_OWNERS = $OWNER
-ANNEX_PILOT_JOB_NAME = $ANNEX_NAME
-ANNEX_PILOT_REQUEST_ID = $REQUEST_ID
-ANNEX_PILOT_SCHEDD_NAME = $SCHEDD_NAME
-ANNEX_PILOT_IDLE = $IDLE
-ANNEX_PILOT_TARGET = $target
+    cat > "$dir/20-annex-glidein-instance" <<EOF
+# Instance settings of this annex glidein.
+ANNEX_GLIDEIN_COLLECTOR = $POOL
+ANNEX_GLIDEIN_CCB = $CCB
+ANNEX_GLIDEIN_OWNERS = $OWNER
+ANNEX_GLIDEIN_JOB_NAME = $ANNEX_NAME
+ANNEX_GLIDEIN_REQUEST_ID = $REQUEST_ID
+ANNEX_GLIDEIN_SCHEDD_NAME = $SCHEDD_NAME
+ANNEX_GLIDEIN_IDLE = $IDLE
+ANNEX_GLIDEIN_TARGET = $target
 EOF
 
     {
@@ -280,12 +280,12 @@ if [ -n "$DRY_RUN" ]; then
 fi
 
 IWD=$PWD
-LOGS=$IWD/pilot-logs.tar.gz
-# Declared as an output: it must exist however the pilot ends.
+LOGS=$IWD/glidein-logs.tar.gz
+# Declared as an output: it must exist however the glidein ends.
 : > "$LOGS"
 
 #
-# HTCondor, cached across pilots in the user's scratch.
+# HTCondor, cached across glideins in the user's scratch.
 #
 CACHE=${TAPIS_ANNEX_CACHE:-${SCRATCH:-$HOME}/.cache/tapis-annex}
 mkdir -p "$CACHE"

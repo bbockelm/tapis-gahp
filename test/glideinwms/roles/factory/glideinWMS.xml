@@ -28,7 +28,7 @@
    </attrs>
    <entries>
       <!-- The Tapis site: an ordinary HTCondor-CE entry. The CE's route
-           turns pilots into Tapis jobs; nothing here is Tapis-specific. -->
+           turns glideins into Tapis jobs; nothing here is Tapis-specific. -->
       <entry name="TAPIS_SITE" auth_method="scitoken" enabled="True" gatekeeper="ce.gwms.test ce.gwms.test:9619" gridtype="condor" trust_domain="grid" verbosity="std" work_dir="." schedd_name="glideins@factory">
          <config>
             <max_jobs>
