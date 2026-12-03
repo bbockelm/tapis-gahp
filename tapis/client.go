@@ -155,6 +155,12 @@ func badTokenMessage(msg string) bool {
 	return false
 }
 
+// sshCredentialMessage says a 401 is about the user's login on a
+// system's host (no SSH credential there yet), not about the token.
+func sshCredentialMessage(msg string) bool {
+	return strings.Contains(msg, "MISSING_CREDENTIALS") || strings.Contains(msg, "CRED_NOT_FOUND")
+}
+
 func revokedMessage(msg string) bool {
 	return strings.Contains(msg, "Token is revoked") ||
 		strings.HasPrefix(strings.TrimSpace(msg), "<") // an HTML error page from the proxy
@@ -231,13 +237,16 @@ func (c *Client) do(ctx context.Context, idempotent bool, mk func() (*http.Reque
 		// A bad token comes back three ways: 401 from the Java services;
 		// 400 "Invalid Tapis token." from the Python ones; and, for a
 		// revoked token, 500 from the proxy, with JSON ("Token is
-		// revoked.") or an HTML error page.
+		// revoked.") or an HTML error page. The Files service also
+		// answers 401 for a system with no SSH credential yet, which no
+		// other token would change.
 		if err == nil && (status == http.StatusUnauthorized || status == http.StatusBadRequest ||
 			status == http.StatusInternalServerError) && !reauthed {
 			if inv, ok := c.Tokens.(Invalidator); ok {
 				ae := c.apiError(req, resp) // consumes the body
 				if status == http.StatusBadRequest && !badTokenMessage(ae.Message) ||
-					status == http.StatusInternalServerError && !revokedMessage(ae.Message) {
+					status == http.StatusInternalServerError && !revokedMessage(ae.Message) ||
+					status == http.StatusUnauthorized && sshCredentialMessage(ae.Message) {
 					return nil, ae
 				}
 				inv.Invalidate(req.Header.Get("X-Tapis-Token"))
