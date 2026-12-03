@@ -306,10 +306,14 @@
       });
   }
 
-  // The collector the schedd reports to, as the pilot's --pool: a list
-  // of collectors loses its spaces.
+  // The collectors the schedd reports to, as the pilot's --pool. A
+  // schedd advertises them space- or comma-separated; the pilot gets a
+  // comma-separated list.
   function poolOf(schedd) {
-    return String(schedd.CollectorHost || '').replace(/\s+/g, '');
+    return String(schedd.CollectorHost || '')
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .join(',');
   }
 
   function chosenSchedd() {
@@ -357,7 +361,7 @@
     tenant: /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/?$/,
     from: /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
     annex: /^[A-Za-z0-9._-]+$/,
-    ccb: /^[A-Za-z0-9.:,_-]*$/,
+    ccb: /^[][A-Za-z0-9._:<>?&=,-]*$/,
     tarball: /^(https?:\/\/[A-Za-z0-9._~:\/?#@!&()*+,;=%-]+)?$/,
     schedd: /^[A-Za-z0-9._@:-]+$/,
     pool: /^[][A-Za-z0-9._:<>?&=,-]+$/,
@@ -419,7 +423,10 @@
   function buildSubmit(f, schedd, service, requestID, owner) {
     var args = [
       '--schedd', arg(schedd.Name),
-      '--pool', arg(poolOf(schedd)),
+      // An annex collector knows the schedd too, as HTCondor's own annex
+      // assumes (ANNEX_COLLECTOR), and is where the pilot's token is
+      // accepted.
+      '--pool', arg(f.ccb || poolOf(schedd)),
       '--owner', arg(owner),
       '--token', TOKEN_FILE,
       '--annex-name', arg(f.annex),

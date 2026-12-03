@@ -189,7 +189,7 @@ func submitFile(t *testing.T, form map[string]any) string {
 	node := nodeOrSkip(t)
 	in, _ := json.Marshal(form)
 	script := `const m = require(process.argv[1]); const f = JSON.parse(process.argv[2]);
-process.stdout.write(m.buildSubmit(f, {Name: "ap.example.edu", CollectorHost: "cm1.example.edu:9618, cm2.example.edu"}, "webapi-site-tacc", "tacc-xyz", "alice"));`
+process.stdout.write(m.buildSubmit(f, {Name: "ap.example.edu", CollectorHost: "cm.example.edu ap.example.edu:9618?sock=ap_collector"}, "webapi-site-tacc", "tacc-xyz", "alice"));`
 	out, err := exec.Command(node, "-e", script, filepath.Join(testenv.ModuleRoot(), "siteapp", "web", "app.js"), string(in)).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
@@ -247,7 +247,7 @@ func TestSubmitFileContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgs := []string{"--schedd", "ap.example.edu", "--pool", "cm1.example.edu:9618,cm2.example.edu", "--owner", "alice",
+	wantArgs := []string{"--schedd", "ap.example.edu", "--pool", "cm.example.edu,ap.example.edu:9618?sock=ap_collector", "--owner", "alice",
 		"--token", "idtoken", "--annex-name", "tacc-alice", "--request-id", "tacc-xyz", "--idle", "600", "--lifetime", "14400"}
 	if !slices.Equal(spec.Args, wantArgs) {
 		t.Errorf("arguments %q, want %q", spec.Args, wantArgs)
@@ -281,7 +281,8 @@ func TestSubmitFileContract(t *testing.T) {
 	}
 
 	// The tapis grid type, and the options that add arguments.
-	form["gridtype"], form["requireTarget"], form["ccb"] = true, true, "annex-cm.example.edu:9619"
+	const annexCollector = "ap.example.edu:9618?sock=ap_collector"
+	form["gridtype"], form["requireTarget"], form["ccb"] = true, true, annexCollector
 	text = submitFile(t, form)
 	sf, err = htcondor.ParseSubmitFile(strings.NewReader(text))
 	if err != nil {
@@ -296,7 +297,15 @@ func TestSubmitFileContract(t *testing.T) {
 	if g := str("GridResource"); g != "tapis https://tacc.tapis.io" {
 		t.Errorf("GridResource %q", g)
 	}
-	if !slices.Contains(spec.Args, "--require-target") || !slices.Contains(spec.Args, "annex-cm.example.edu:9619") {
+	// The annex collector is both the CCB and where the schedd is looked
+	// up: the pilot's token is accepted there.
+	argAfter := func(flag string) string {
+		if i := slices.Index(spec.Args, flag); i >= 0 && i+1 < len(spec.Args) {
+			return spec.Args[i+1]
+		}
+		return ""
+	}
+	if !slices.Contains(spec.Args, "--require-target") || argAfter("--ccb") != annexCollector || argAfter("--pool") != annexCollector {
 		t.Errorf("arguments %q", spec.Args)
 	}
 }
