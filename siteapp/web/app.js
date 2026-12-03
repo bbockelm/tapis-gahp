@@ -288,6 +288,13 @@
         state.schedds = ads;
         var sel = $('schedd');
         sel.textContent = '';
+        // No guess means no choice: a pool lists many schedds, and the
+        // browser's default, the first, is one the pilot was never meant
+        // for.
+        var none = document.createElement('option');
+        none.value = '';
+        none.textContent = 'Choose the access point…';
+        sel.appendChild(none);
         ads.forEach(function (a) {
           var o = document.createElement('option');
           o.value = a.Name;
@@ -302,7 +309,11 @@
           return String(a.Machine || '').toLowerCase() === host || String(a.Name).toLowerCase().split('@').pop() === host;
         })[0];
         guess = guess || (ads.length === 1 ? ads[0] : null);
-        if (guess) sel.value = guess.Name;
+        sel.value = guess ? guess.Name : '';
+        if (!guess && ads.length) {
+          var more = sel.closest('details');
+          if (more) more.open = true;
+        }
         if (!ads.length) showBanner('No access point (schedd) is advertised to the collector; launching needs one.', 'warn');
       })
       .catch(function (err) {
@@ -717,6 +728,9 @@
     fillQueues(saved);
     $('queue').addEventListener('change', queueChanged);
     $('form').addEventListener('submit', launch);
+    // Remembered as soon as it is chosen, not only on a launch that got
+    // past every check.
+    $('schedd').addEventListener('change', saveForm);
     $('btn-connect').addEventListener('click', connect);
     $('btn-store').addEventListener('click', function () {
       showBanner('');
