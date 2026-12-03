@@ -37,7 +37,7 @@
   var FIELDS = ['scratch', 'project', 'queue', 'nodes', 'hours', 'idle', 'tenant', 'from', 'cores', 'annex', 'ccb', 'tarball'];
   var CHECKS = ['require-target', 'gridtype'];
 
-  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [] };
+  var state = { me: null, owner: '', connectors: [], connector: null, schedds: [], home: '' };
 
   function $(id) {
     return document.getElementById(id);
@@ -383,8 +383,19 @@
       $('scratch-hint').textContent = 'Your $SCRATCH on Stampede3, read from your account.';
     }
     var sel = $('project-choice');
-    var allocs = acc.allocations || [];
-    if (!allocs.length) return;
+    // From taccinfo, with a balance and an expiry, names are spelled as
+    // TACC's sbatch check wants them. From Slurm's list alone they are
+    // lowercase, which that check refuses: offer none of those.
+    var allocs = (acc.allocations || []).filter(function (a) {
+      return a.sus || a.expires;
+    });
+    var slurm = (acc.allocations || []).filter(function (a) {
+      return !a.sus && !a.expires;
+    });
+    if (!allocs.length) {
+      if (slurm.length) slurmOnly(slurm);
+      return;
+    }
     sel.textContent = '';
     var current = $('project').value;
     var known = allocs.some(function (a) { return a.name.toLowerCase() === current.toLowerCase(); });
@@ -415,6 +426,20 @@
     syncAllocation();
     $('project-hint').textContent =
       allocs.length === 1 ? 'Your only allocation on Stampede3.' : 'Your allocations on Stampede3, with what is left.';
+  }
+
+  function slurmOnly(slurm) {
+    var names = slurm.map(function (a) {
+      return a.name;
+    });
+    // An earlier lookup may have filled in Slurm's spelling.
+    if (names.indexOf($('project').value) >= 0) $('project').value = '';
+    $('project-choice').hidden = true;
+    $('project').hidden = false;
+    $('project-hint').textContent =
+      names.length === 1 && !$('project').value
+        ? 'Left blank, TACC charges your only allocation (' + names[0] + ' in Slurm).'
+        : 'Slurm lists ' + names.join(', ') + '; give the project as taccinfo spells it, e.g. TG-ABC123456.';
   }
 
   function syncAllocation() {
@@ -563,13 +588,49 @@
 
   // ---- access point ----
 
-  function loadSchedds(preferred) {
+  // The access point this server submits the user's jobs to: the pilot
+  // is submitted there, and its token is signed for it. Servers before
+  // whoami named it answer nothing, and the user chooses.
+  function loadHome() {
+    return request('/whoami')
+      .then(function (w) {
+        return String(w.schedd || (w.assignment && w.assignment.schedd) || '');
+      })
+      .catch(function () {
+        return '';
+      });
+  }
+
+  function byName(a, b) {
+    var x = String(a.Name).toLowerCase(),
+      y = String(b.Name).toLowerCase();
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+
+  // The access points to offer: this server's own, alone, when the
+  // collector lists it; otherwise every usable one, by name.
+  function pickSchedds(ads, home) {
+    ads = (ads || [])
+      .filter(function (a) {
+        return a.Name && a.CollectorHost;
+      })
+      .sort(byName);
+    var own = home
+      ? ads.filter(function (a) {
+          return String(a.Name).toLowerCase() === String(home).toLowerCase();
+        })[0]
+      : null;
+    return { ads: own ? [own] : ads, own: own || null };
+  }
+
+  function loadSchedds(preferred, home) {
     var params = { projection: 'Name,Machine,CollectorHost', limit: '200' };
     return request('/collector/ads/schedd?' + query(params))
       .then(function (r) {
-        var ads = (r.ads || []).filter(function (a) {
-          return a.Name && a.CollectorHost;
-        });
+        var picked = pickSchedds(r.ads, home);
+        var ads = picked.ads,
+          own = picked.own;
+        state.home = own ? own.Name : '';
         state.schedds = ads;
         var sel = $('schedd');
         sel.textContent = '';
@@ -595,6 +656,12 @@
         })[0];
         guess = guess || (ads.length === 1 ? ads[0] : null);
         sel.value = guess ? guess.Name : '';
+        sel.disabled = Boolean(own);
+        $('schedd-hint').textContent = own
+          ? 'The access point this page submits to.'
+          : home
+            ? 'This page submits to ' + home + ', which the collector does not list; choose the access point.'
+            : '';
         if (!guess && ads.length) {
           var more = sel.closest('details');
           if (more) more.open = true;
@@ -1102,7 +1169,13 @@
         if (!SHAPES.owner.test(state.owner)) {
           showBanner('Your user name "' + me.username + '" cannot be passed to the pilot.');
         }
-        return Promise.all([loadConnectors(saved.connector), loadSchedds(saved.schedd), refreshPilots()]);
+        return Promise.all([
+          loadConnectors(saved.connector),
+          loadHome().then(function (home) {
+            return loadSchedds(saved.schedd, home);
+          }),
+          refreshPilots(),
+        ]);
       })
       .catch(function (err) {
         showBanner(explain(err, 'Could not reach the access point'));
@@ -1119,6 +1192,7 @@
       buildProbeSubmit: buildProbeSubmit,
       parseProbe: parseProbe,
       poolOf: poolOf,
+      pickSchedds: pickSchedds,
       annexCollectorOf: annexCollectorOf,
       SHAPES: SHAPES,
       QUEUES: QUEUES,

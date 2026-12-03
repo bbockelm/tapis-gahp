@@ -495,6 +495,44 @@ func TestAnnexCollectorOf(t *testing.T) {
 	}
 }
 
+// The access point is the server's own when the collector lists it, and
+// otherwise the user chooses from the list, sorted by name.
+func TestPickSchedds(t *testing.T) {
+	ads := []map[string]string{
+		{"Name": "cmsgrid02.hep.wisc.edu", "CollectorHost": "condor.hep.wisc.edu"},
+		{"Name": "ap2001.chtc.wisc.edu", "CollectorHost": "cm.chtc.wisc.edu ap2001.chtc.wisc.edu:9618?sock=ap_collector"},
+		{"Name": "Batlab-ap2001.chtc.wisc.edu", "CollectorHost": "batlab-cm.chtc.wisc.edu"},
+		{"Name": "noncollector.example.edu"},
+	}
+	names := func(got string) string {
+		var r struct {
+			Ads []struct{ Name string } `json:"ads"`
+			Own *struct{ Name string }  `json:"own"`
+		}
+		if err := json.Unmarshal([]byte(got), &r); err != nil {
+			t.Fatalf("%v: %s", err, got)
+		}
+		var out []string
+		for _, a := range r.Ads {
+			out = append(out, a.Name)
+		}
+		own := ""
+		if r.Own != nil {
+			own = r.Own.Name
+		}
+		return strings.Join(out, " ") + " | " + own
+	}
+	for _, c := range []struct{ home, want string }{
+		{"AP2001.chtc.wisc.edu", "ap2001.chtc.wisc.edu | ap2001.chtc.wisc.edu"},
+		{"", "ap2001.chtc.wisc.edu Batlab-ap2001.chtc.wisc.edu cmsgrid02.hep.wisc.edu | "},
+		{"elsewhere.example.edu", "ap2001.chtc.wisc.edu Batlab-ap2001.chtc.wisc.edu cmsgrid02.hep.wisc.edu | "},
+	} {
+		if got := names(appCall(t, "pickSchedds", ads, c.home)); got != c.want {
+			t.Errorf("home %q: %q, want %q", c.home, got, c.want)
+		}
+	}
+}
+
 func TestShapes(t *testing.T) {
 	node := nodeOrSkip(t)
 	cases := []struct {
