@@ -202,6 +202,9 @@ What follows:
 - The glidein waits in Stampede3's queue, then joins this AP. Your idle jobs
   that fit run on it, one node's cores and memory shared among them. Only
   your jobs run there.
+- **Run a test job** submits a one-core job that only your annex can
+  run. When a glidein takes it, the app shows where it ran and the slot
+  it had, then removes it. Click again to cancel it.
 - A job can name the annex: `+TargetAnnexName = "tacc-<you>"`. With
   **Run only jobs that name this annex**, only such jobs run there.
 - Your allocation is charged for whole nodes from start until the glidein
