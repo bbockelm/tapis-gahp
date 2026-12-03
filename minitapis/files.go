@@ -267,6 +267,11 @@ func (s *Server) filesSystem(w http.ResponseWriter, r *http.Request) (*System, b
 			s.cfg.TenantID, sys.Host, userFrom(r), sys.DefaultAuthnMethod))
 		return nil, false
 	}
+	if s.settlingKey(sys.ID, userFrom(r)) {
+		s.writeError(w, http.StatusInternalServerError, fmt.Sprintf("FILES_OPSC_ERR Operations error. Error: SSH_POOL_UNABLE_TO_ESTABLISH_SESSION Unable to establish session. Tenant: %s, Host: %s, Port: 22, EffectiveUserId: %s, AuthnMethod: TMS_KEYS",
+			s.cfg.TenantID, sys.Host, userFrom(r)))
+		return nil, false
+	}
 	return sys, true
 }
 

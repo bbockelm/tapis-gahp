@@ -19,7 +19,12 @@ import (
 // runs only containers (as TACC's stampede3-tapis).
 func tenant(t *testing.T) (*testenv.Tenant, *tapis.Client) {
 	t.Helper()
-	tn := testenv.New(t, minitapis.Config{RequireCredentials: true})
+	return tenantWith(t, minitapis.Config{RequireCredentials: true})
+}
+
+func tenantWith(t *testing.T, cfg minitapis.Config) (*testenv.Tenant, *tapis.Client) {
+	t.Helper()
+	tn := testenv.New(t, cfg)
 	if err := tn.CreateSystemJSON("admin", []byte(`{"id":"bighpc-tapis","systemType":"LINUX","host":"bighpc.example.org",
 		"defaultAuthnMethod":"PKI_KEYS","rootDir":"/","canExec":true,"jobWorkingDir":"HOST_EVAL($SCRATCH)/tapis/${JobUUID}",
 		"jobRuntimes":[{"runtimeType":"SINGULARITY"}],"canRunBatch":true,"batchScheduler":"SLURM",
@@ -164,4 +169,24 @@ func TestSetupWithATokenThatCannotBeReplaced(t *testing.T) {
 		t.Fatalf("invalidated %d times; log:\n%s", src.invalidated, log.String())
 	}
 	_ = tn
+}
+
+// A new key is not usable at once: Tapis cannot open an SSH session with
+// it until TACC's key service has put it on the host. Setup waits for
+// that, and gives up with Tapis's error.
+func TestSetupWaitsForANewKey(t *testing.T) {
+	setup.ShortCredentialWait(t)
+	o := setup.Options{User: "alice", From: "bighpc-tapis", RootDir: "/scratch/0001/alice"}
+	_, c := tenantWith(t, minitapis.Config{RequireCredentials: true, NewKeySessionFailures: 3})
+	var log bytes.Buffer
+	o.Log = &log
+	if _, err := setup.Run(context.Background(), c, o); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+
+	_, c = tenantWith(t, minitapis.Config{RequireCredentials: true, NewKeySessionFailures: 1000})
+	_, err := setup.Run(context.Background(), c, o)
+	if err == nil || !strings.Contains(err.Error(), "UNABLE_TO_ESTABLISH_SESSION") {
+		t.Fatalf("a key never usable: %v", err)
+	}
 }
