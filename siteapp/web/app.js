@@ -600,6 +600,7 @@
           if (more) more.open = true;
         }
         if (!ads.length) showBanner('No access point (schedd) is advertised to the collector; launching needs one.', 'warn');
+        scheddChanged();
       })
       .catch(function (err) {
         showBanner(explain(err, 'Could not list the access points'), 'warn');
@@ -614,6 +615,43 @@
       .split(/[\s,]+/)
       .filter(Boolean)
       .join(',');
+  }
+
+  // HTCondor's feature:HPC_ANNEX adds the access point's annex collector
+  // (ANNEX_COLLECTOR) to the collectors its schedd reports to, and always
+  // names it with ?sock=ap_collector.
+  function annexCollectorOf(schedd) {
+    return (
+      poolOf(schedd)
+        .split(',')
+        .filter(function (c) {
+          return /[?&]sock=ap_collector(&|$)/.test(c);
+        })[0] || ''
+    );
+  }
+
+  // The pilot's --pool and --ccb. An annex collector accepts the pilot's
+  // token, so it is both; without one, the pilot uses the schedd's
+  // collectors.
+  function pilotCollectors(f, schedd) {
+    var ccb = f.ccb || annexCollectorOf(schedd);
+    return { pool: ccb || poolOf(schedd), ccb: ccb };
+  }
+
+  function scheddChanged() {
+    var schedd = chosenSchedd();
+    var found = schedd ? annexCollectorOf(schedd) : '';
+    $('ccb').placeholder = found || "the access point's collector";
+    var hint = $('ccb-hint');
+    if (!schedd) {
+      hint.textContent = "The access point's ANNEX_COLLECTOR, found from the access point you choose.";
+    } else if (found) {
+      hint.textContent = 'Blank uses ' + found + ', the annex collector ' + schedd.Name + ' reports to.';
+    } else {
+      hint.textContent =
+        schedd.Name +
+        ' reports to no annex collector (HTCondor\'s feature:HPC_ANNEX). Give one here, or the pilot uses the pool\'s collectors, which must accept your token.';
+    }
   }
 
   function chosenSchedd() {
@@ -724,12 +762,12 @@
   }
 
   function buildSubmit(f, schedd, service, requestID, owner) {
+    var c = pilotCollectors(f, schedd);
     var args = [
       '--schedd', arg(schedd.Name),
       // An annex collector knows the schedd too, as HTCondor's own annex
-      // assumes (ANNEX_COLLECTOR), and is where the pilot's token is
-      // accepted.
-      '--pool', arg(f.ccb || poolOf(schedd)),
+      // assumes (ANNEX_COLLECTOR).
+      '--pool', arg(c.pool),
       '--owner', arg(owner),
       '--token', TOKEN_FILE,
       '--annex-name', arg(f.annex),
@@ -737,7 +775,7 @@
       '--idle', String(f.idle * 60),
       '--lifetime', String(f.hours * 3600),
     ];
-    if (f.ccb) args.push('--ccb', arg(f.ccb));
+    if (c.ccb) args.push('--ccb', arg(c.ccb));
     if (f.tarball) args.push('--tarball-url', arg(f.tarball));
     if (f.requireTarget) args.push('--require-target');
     var lines = [
@@ -825,7 +863,7 @@
       showBanner('Choose the access point (schedd) under Advanced.');
       return;
     }
-    if (!SHAPES.schedd.test(schedd.Name) || !SHAPES.pool.test(poolOf(schedd))) {
+    if (!SHAPES.schedd.test(schedd.Name) || !SHAPES.pool.test(pilotCollectors(f, schedd).pool)) {
       showBanner('The access point ' + schedd.Name + ' advertises a name or collector this app cannot pass to the pilot.');
       return;
     }
@@ -1018,6 +1056,7 @@
     var saved = loadForm();
     fillQueues(saved);
     $('queue').addEventListener('change', queueChanged);
+    $('schedd').addEventListener('change', scheddChanged);
     $('form').addEventListener('submit', launch);
     // Remembered as it is typed, not only on a launch that got past every
     // check.
@@ -1080,6 +1119,7 @@
       buildProbeSubmit: buildProbeSubmit,
       parseProbe: parseProbe,
       poolOf: poolOf,
+      annexCollectorOf: annexCollectorOf,
       SHAPES: SHAPES,
       QUEUES: QUEUES,
       TOKEN_SCOPES: TOKEN_SCOPES,

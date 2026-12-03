@@ -190,14 +190,24 @@ func nodeOrSkip(t *testing.T) string {
 	return node
 }
 
+// apCollectors is what an access point with HTCondor's feature:HPC_ANNEX
+// advertises as its schedd's CollectorHost.
+const apCollectors = "cm.example.edu ap.example.edu:9618?sock=ap_collector"
+
 // submitFile has app.js build the pilot's submit file.
 func submitFile(t *testing.T, form map[string]any) string {
+	t.Helper()
+	return submitFileFor(t, form, apCollectors)
+}
+
+// submitFileFor is submitFile for a schedd advertising collectorHost.
+func submitFileFor(t *testing.T, form map[string]any, collectorHost string) string {
 	t.Helper()
 	node := nodeOrSkip(t)
 	in, _ := json.Marshal(form)
 	script := `const m = require(process.argv[1]); const f = JSON.parse(process.argv[2]);
-process.stdout.write(m.buildSubmit(f, {Name: "ap.example.edu", CollectorHost: "cm.example.edu ap.example.edu:9618?sock=ap_collector"}, "webapi-site-tacc", "tacc-xyz", "alice"));`
-	out, err := exec.Command(node, "-e", script, filepath.Join(testenv.ModuleRoot(), "siteapp", "web", "app.js"), string(in)).CombinedOutput()
+process.stdout.write(m.buildSubmit(f, {Name: "ap.example.edu", CollectorHost: process.argv[3]}, "webapi-site-tacc", "tacc-xyz", "alice"));`
+	out, err := exec.Command(node, "-e", script, filepath.Join(testenv.ModuleRoot(), "siteapp", "web", "app.js"), string(in), collectorHost).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
@@ -254,8 +264,13 @@ func TestSubmitFileContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgs := []string{"--schedd", "ap.example.edu", "--pool", "cm.example.edu,ap.example.edu:9618?sock=ap_collector", "--owner", "alice",
-		"--token", "idtoken", "--annex-name", "tacc-alice", "--request-id", "tacc-xyz", "--idle", "600", "--lifetime", "14400"}
+	// The annex collector, found in the schedd's collectors, is both
+	// where the schedd is looked up and the CCB: the pilot's token is
+	// accepted there.
+	const annexCollector = "ap.example.edu:9618?sock=ap_collector"
+	wantArgs := []string{"--schedd", "ap.example.edu", "--pool", annexCollector, "--owner", "alice",
+		"--token", "idtoken", "--annex-name", "tacc-alice", "--request-id", "tacc-xyz", "--idle", "600", "--lifetime", "14400",
+		"--ccb", annexCollector}
 	if !slices.Equal(spec.Args, wantArgs) {
 		t.Errorf("arguments %q, want %q", spec.Args, wantArgs)
 	}
@@ -287,9 +302,10 @@ func TestSubmitFileContract(t *testing.T) {
 		t.Fatalf("pilot.sh %q: %v\n%s", spec.Args, err, out)
 	}
 
-	// The tapis grid type, and the options that add arguments.
-	const annexCollector = "ap.example.edu:9618?sock=ap_collector"
-	form["gridtype"], form["requireTarget"], form["ccb"] = true, true, annexCollector
+	// The tapis grid type, and the options that add arguments. A CCB
+	// given in the form wins over the one found.
+	const givenCCB = "annex.example.edu:9618"
+	form["gridtype"], form["requireTarget"], form["ccb"] = true, true, givenCCB
 	text = submitFile(t, form)
 	sf, err = htcondor.ParseSubmitFile(strings.NewReader(text))
 	if err != nil {
@@ -304,17 +320,33 @@ func TestSubmitFileContract(t *testing.T) {
 	if g := str("GridResource"); g != "tapis https://tacc.tapis.io" {
 		t.Errorf("GridResource %q", g)
 	}
-	// The annex collector is both the CCB and where the schedd is looked
-	// up: the pilot's token is accepted there.
 	argAfter := func(flag string) string {
 		if i := slices.Index(spec.Args, flag); i >= 0 && i+1 < len(spec.Args) {
 			return spec.Args[i+1]
 		}
 		return ""
 	}
-	if !slices.Contains(spec.Args, "--require-target") || argAfter("--ccb") != annexCollector || argAfter("--pool") != annexCollector {
+	if !slices.Contains(spec.Args, "--require-target") || argAfter("--ccb") != givenCCB || argAfter("--pool") != givenCCB {
 		t.Errorf("arguments %q", spec.Args)
 	}
+
+	// A schedd with no annex collector: the pilot gets its collectors,
+	// comma-separated, and no --ccb (pilot.sh defaults it to --pool).
+	form["ccb"] = ""
+	text = submitFileFor(t, form, "cm1.example.edu, cm2.example.edu")
+	if sf, err = htcondor.ParseSubmitFile(strings.NewReader(text)); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if job, err = sf.MakeJobAd(htcondor.JobID{Cluster: 1, Proc: 0}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if spec, err = jobspec.Parse(blahAd(t, job)); err != nil {
+		t.Fatal(err)
+	}
+	if argAfter("--pool") != "cm1.example.edu,cm2.example.edu" || slices.Contains(spec.Args, "--ccb") {
+		t.Errorf("arguments %q", spec.Args)
+	}
+	form["ccb"] = givenCCB
 
 	// After the first launch, $SCRATCH may be left out: the job names no
 	// root, and tapis_gahp reads it from the user's system.
@@ -444,6 +476,25 @@ func TestProbeSubmitContract(t *testing.T) {
 // The shapes the form checks accept the values real access points have.
 // (v0.3.0's pool shape began with "[]", which in JavaScript is an empty
 // class, and refused every schedd.)
+// The annex collector is the schedd's collector that HTCondor's
+// feature:HPC_ANNEX names: ?sock=ap_collector.
+func TestAnnexCollectorOf(t *testing.T) {
+	for _, c := range []struct{ collectorHost, want string }{
+		{"cm.chtc.wisc.edu ap2001.chtc.wisc.edu:9618?sock=ap_collector", "ap2001.chtc.wisc.edu:9618?sock=ap_collector"},
+		{"ap.example.edu:9618?sock=ap_collector,cm.example.edu", "ap.example.edu:9618?sock=ap_collector"},
+		{"cm.example.edu ap.example.edu:9618?alias=ap.example.edu&sock=ap_collector", "ap.example.edu:9618?alias=ap.example.edu&sock=ap_collector"},
+		{"condor.hep.wisc.edu,condor02.hep.wisc.edu", ""},
+		{"cm.example.edu:9618?sock=collector", ""},
+		{"cm.example.edu:9618?sock=ap_collector2", ""},
+		{"cm.example.edu:9618?nosock=ap_collector", ""},
+		{"", ""},
+	} {
+		if got := appCall(t, "annexCollectorOf", map[string]string{"CollectorHost": c.collectorHost}); got != c.want {
+			t.Errorf("annexCollectorOf(%q) = %q, want %q", c.collectorHost, got, c.want)
+		}
+	}
+}
+
 func TestShapes(t *testing.T) {
 	node := nodeOrSkip(t)
 	cases := []struct {
