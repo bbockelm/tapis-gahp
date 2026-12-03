@@ -166,6 +166,23 @@ func testAutoSetup(t *testing.T, st *setupTenant, cs []*blah.Client) {
 	if got := st.created(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("a second GAHP created more: %v", got)
 	}
+
+	// Once the system exists, a job need not name the root: the system
+	// has it.
+	c3 := gahp(t, st.backend(backend.Config{}))
+	noRoot := fmt.Sprintf(`TapisBaseUrl = %q; TapisTokenFile = %q; TapisSetupFrom = "bighpc-tapis"`, st.url, tok)
+	iwd := t.TempDir()
+	id, err = c3.Submit(context.Background(), submitAd(t, iwd, `Cmd = "/bin/sh"; StageCmd = false; Arguments = "-c 'echo again'"; Out = "out"; `+noRoot))
+	if err != nil {
+		t.Fatalf("a job naming no root, after setup: %v", err)
+	}
+	waitStatus(t, c3, id, blah.StatusCompleted)
+	if got, _ := os.ReadFile(filepath.Join(iwd, "out")); string(got) != "again\n" {
+		t.Errorf("out = %q", got)
+	}
+	if got := st.created(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("a job naming no root created more: %v", got)
+	}
 }
 
 // The administrator's defaults set up a job that names nothing but its

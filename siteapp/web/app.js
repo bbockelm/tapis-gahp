@@ -420,8 +420,9 @@
       requireTarget: $('require-target').checked,
       gridtype: $('gridtype').checked,
     };
-    if (!f.scratch) throw new Error('Give your $SCRATCH directory on Stampede3 (run echo $SCRATCH there).');
-    need('scratch', f.scratch, 'The $SCRATCH directory');
+    // Needed only to make the user's Tapis system; once it exists,
+    // tapis_gahp reads the directory from it.
+    if (f.scratch) need('scratch', f.scratch, 'The $SCRATCH directory');
     need('project', f.project, 'The allocation');
     need('tenant', f.tenant, 'The Tapis tenant');
     need('from', f.from, 'The system to copy');
@@ -479,8 +480,10 @@
       '+remote_RequestCpus = ' + f.cores,
       '+remote_TapisBaseUrl = ' + adString(f.tenant),
       '+remote_TapisCreddService = ' + adString(service),
-      '+remote_TapisSetupFrom = ' + adString(f.from),
-      '+remote_TapisSetupRoot = ' + adString(f.scratch),
+      '+remote_TapisSetupFrom = ' + adString(f.from)
+    );
+    if (f.scratch) lines.push('+remote_TapisSetupRoot = ' + adString(f.scratch));
+    lines.push(
       '+' + MARKER + ' = true',
       '+TapisAnnexName = ' + adString(f.annex),
       'queue ' + f.nodes,
@@ -630,6 +633,7 @@
         if (j.HoldReasonCode === 16) return 'Uploading the pilot';
         var r = j.HoldReason || 'no reason given';
         if (/log in once over SSH/.test(r)) return 'Stopped: log in to Stampede3 over SSH once, then remove this and launch again. (' + r + ')';
+        if (/needs its root directory/.test(r)) return 'Stopped: this is your first launch, which needs your $SCRATCH. Run echo $SCRATCH on a Stampede3 login node, fill it in, then remove this and launch again.';
         return 'Stopped: ' + r;
       case 6:
         return 'Copying logs back';

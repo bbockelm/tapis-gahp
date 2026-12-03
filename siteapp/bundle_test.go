@@ -308,4 +308,24 @@ func TestSubmitFileContract(t *testing.T) {
 	if !slices.Contains(spec.Args, "--require-target") || argAfter("--ccb") != annexCollector || argAfter("--pool") != annexCollector {
 		t.Errorf("arguments %q", spec.Args)
 	}
+
+	// After the first launch, $SCRATCH may be left out: the job names no
+	// root, and tapis_gahp reads it from the user's system.
+	form["scratch"] = ""
+	text = submitFile(t, form)
+	if sf, err = htcondor.ParseSubmitFile(strings.NewReader(text)); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if job, err = sf.MakeJobAd(htcondor.JobID{Cluster: 1, Proc: 0}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := job.Lookup("remote_TapisSetupRoot"); ok {
+		t.Errorf("a blank $SCRATCH was sent:\n%s", text)
+	}
+	if spec, err = jobspec.Parse(blahAd(t, job)); err != nil {
+		t.Fatal(err)
+	}
+	if spec.SetupRoot != "" || spec.SetupFrom != "stampede3-tapis" {
+		t.Errorf("setup from %q root %q", spec.SetupFrom, spec.SetupRoot)
+	}
 }

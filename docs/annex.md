@@ -166,13 +166,15 @@ submits `grid_resource = tapis https://tacc.tapis.io` instead.
 
 1. **Log in to Stampede3 over SSH once** (with MFA). TACC's key service
    can make the key Tapis uses only for an account that exists there.
-2. On a login node, `echo $SCRATCH` gives your scratch directory, and
-   `/usr/local/etc/taccinfo` your allocations.
+2. On a login node, `echo $SCRATCH` gives your scratch directory, needed
+   for your first launch only. With more than one allocation,
+   `/usr/local/etc/taccinfo` lists them.
 3. In the app, **Connect TACC** opens TACC's page in a new window; approve
    it, then come back. **Store token** puts a short-lived token in the
    AP's credential store; **Launch** does it too.
-4. Fill in your `$SCRATCH`, allocation, queue, nodes and hours, and
-   **Launch**. Each node is one pilot job.
+4. Fill in your `$SCRATCH` (first launch), your allocation (only if you
+   have more than one), queue, nodes and hours, and **Launch**. Each node
+   is one pilot job. The form is remembered in this browser.
 
 What follows:
 
