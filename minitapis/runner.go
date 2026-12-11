@@ -505,7 +505,11 @@ func (r *jobRun) stageJob() error {
 		return err
 	}
 	_ = r.execRoot.Chmod(path.Join(r.execRel, setExecScript), 0o770)
-	cmd = fmt.Sprintf("cd %s; ./%s", singleQuote(r.execDir), setExecScript)
+	// bash reads the script rather than exec'ing it. A file this process has
+	// just written can still be open for writing in a child forked meanwhile
+	// by another job's goroutine, and exec'ing it then fails with ETXTBSY
+	// (golang/go#22315); bash exits 126.
+	cmd = fmt.Sprintf("cd %s; /bin/bash ./%s", singleQuote(r.execDir), setExecScript)
 	out, rc := runShell(cmd)
 	_ = r.execRoot.Remove(path.Join(r.execRel, setExecScript))
 	if rc != 0 {
