@@ -6,15 +6,15 @@ require github.com/bbockelm/golang-gahp v0.2.0
 
 require (
 	github.com/PelicanPlatform/classad v0.47.2
-	github.com/htcondor/golang-htcondor v0.27.0
+	github.com/htcondor/golang-htcondor v0.32.0
 	golang.org/x/term v0.48.0
 )
 
 require (
 	github.com/bbockelm/gosssd v0.0.4 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
+	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/hashicorp/go-uuid v1.0.3 // indirect
-	github.com/htcondor/cedar v0.7.19 // indirect
+	github.com/htcondor/cedar v0.7.23 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
 	github.com/jcmturner/dnsutils/v2 v2.0.0 // indirect
 	github.com/jcmturner/gofork v1.7.6 // indirect
