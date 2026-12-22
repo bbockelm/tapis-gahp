@@ -7,7 +7,7 @@ require github.com/bbockelm/golang-gahp v0.2.0
 require (
 	github.com/PelicanPlatform/classad v0.47.2
 	github.com/htcondor/golang-htcondor v0.27.0
-	golang.org/x/term v0.48.0
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -24,6 +24,6 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 )
